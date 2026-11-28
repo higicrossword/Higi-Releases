@@ -1,0 +1,33 @@
+name: Higi v218 pinned source patch handoff (READ ONLY QA)
+on:
+  push:
+    branches: ['qa/maariv-physical-lengths-v218']
+    paths: ['.github/workflows/higi-v218-maariv-source-handoff.yml']
+permissions:
+  contents: read
+jobs:
+  handoff:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify exact released patch
+        run: |
+          python3 - <<'PY'
+          import base64, hashlib, json, lzma, pathlib
+          cfg=json.loads(pathlib.Path('cloud-releases/v0.15.218-DRY.json').read_text())
+          assert cfg['channel']=='dry' and cfg['version']=='0.15.218' and cfg['versionCode']==368
+          assert cfg['patchFile']=='cloud-patches/v0.15.218-from-v0.15.175.patch.xz.b64'
+          raw=lzma.decompress(base64.b64decode(''.join(pathlib.Path(cfg['patchFile']).read_text().split()),validate=True))
+          assert hashlib.sha256(raw).hexdigest()==cfg['patchSha256']=='2fbfdd46680c4a092170d9146f4242bd9f7d1eac4f72122b617d84ed52c2b2af'
+          pathlib.Path('v218-pinned.patch').write_bytes(raw)
+          print('V218_PATCH_SHA256_VERIFIED')
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: higi-v218-pinned-source-patch
+          path: v218-pinned.patch
+          retention-days: 3
+          if-no-files-found: error
