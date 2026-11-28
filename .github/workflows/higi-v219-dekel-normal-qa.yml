@@ -3,7 +3,7 @@ name: Higi 0.15.219 Dekel normal candidate - build and test only
 on:
   push:
     branches: ['qa/v0.15.219-dekel-normal']
-    paths: ['Higi_v0.15.219_candidate_patch.txt']
+    paths: ['Higi_v0.15.219_candidate_patch.txt', '.github/workflows/higi-v219-dekel-normal-qa.yml']
   workflow_dispatch:
 
 permissions:
@@ -38,7 +38,11 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           if (!(Test-Path 'Higi_v0.15.219_candidate_patch.txt' -PathType Leaf)) { throw 'Upload the sealed v219 candidate patch file to this branch' }
-          if ((Get-FileHash 'Higi_v0.15.219_candidate_patch.txt' -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'feaac0588dfa707d6e6bff35d47abce8c9e73a8e5180b93cc3b0cb0bebe0c390') { throw 'Candidate text file SHA mismatch' }
+          # Windows checkout may translate LF to CRLF; verify the original LF text.
+          $candidateText = [IO.File]::ReadAllText((Join-Path $env:GITHUB_WORKSPACE 'Higi_v0.15.219_candidate_patch.txt')).Replace("`r`n","`n")
+          $candidateHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($candidateText))).ToLowerInvariant()
+          Write-Host "Normalized candidate SHA256: $candidateHash"
+          if ($candidateHash -ne 'feaac0588dfa707d6e6bff35d47abce8c9e73a8e5180b93cc3b0cb0bebe0c390') { throw 'Candidate text file SHA mismatch' }
 
       - name: Set up Java 17
         uses: actions/setup-java@v4
