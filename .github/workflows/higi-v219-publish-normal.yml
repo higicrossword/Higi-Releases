@@ -1,0 +1,118 @@
+name: Higi 0.15.219 - publish verified normal update
+
+on:
+  push:
+    branches: ['qa/v0.15.219-dekel-normal']
+    paths: ['.github/workflows/higi-v219-publish-normal.yml']
+
+permissions:
+  actions: read
+  contents: write
+
+concurrency:
+  group: higi-public-normal-release
+  cancel-in-progress: false
+
+jobs:
+  publish-pinned-apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      REPO: higicrossword/Higi-Releases
+      GH_TOKEN: ${{ github.token }}
+      TAG: v0.15.219
+      VERSION: 0.15.219
+      CODE: '369'
+      BUILD_RUN: '46189998417'
+      BUILD_SHA: b5ea6022bfa8d44d1258931291c19e8529a9b67e
+      ARTIFACT_ID: '15281307738'
+      ARTIFACT_NAME: Higi-0.15.219-normal-RC
+      ZIP_SHA: 8aa7f7db6b5c2e40e7711daa759179ff121e102ce9ca222389bbc92a7fd986d2
+      APK_SHA: 7fc9e27b588d887fb7497c6cd7efa690c4538fec622193bfcc7c646e8cb7a10e
+      SIGNER_SHA: 3d3045b10214de7fdc3f08c254a3475d95fa2294cd8fcfa5afcb768f46735599
+      PREVIOUS_TAG: v0.15.174
+      PREVIOUS_APK_SHA: 2286dd397c8ed19c4349185216f2ab3d9b49b47db76ba3c034b16a2076e55838
+    steps:
+      - name: Verify exact successful build and public update preconditions
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = "$REPO"
+          gh api "repos/$REPO/actions/runs/$BUILD_RUN" > "$RUNNER_TEMP/build.json"
+          jq -e --arg sha "$BUILD_SHA" --arg branch 'qa/v0.15.219-dekel-normal' '.head_sha == $sha and .head_branch == $branch and .status == "completed" and .conclusion == "success"' "$RUNNER_TEMP/build.json"
+          gh api "repos/$REPO/actions/artifacts/$ARTIFACT_ID" > "$RUNNER_TEMP/artifact.json"
+          jq -e --arg name "$ARTIFACT_NAME" --arg digest "sha256:$ZIP_SHA" --argjson run "$BUILD_RUN" '.name == $name and .expired == false and .digest == $digest and .workflow_run.id == $run' "$RUNNER_TEMP/artifact.json"
+          gh api "repos/$REPO/releases/latest" > "$RUNNER_TEMP/old-release.json"
+          jq -e --arg old "$PREVIOUS_TAG" --arg digest "sha256:$PREVIOUS_APK_SHA" '.tag_name == $old and .draft == false and .prerelease == false and ([.assets[] | select(.name == "Higi-latest.apk" and .digest == $digest)] | length == 1)' "$RUNNER_TEMP/old-release.json"
+          gh api --paginate "repos/$REPO/releases?per_page=100" --jq '.[].tag_name' > "$RUNNER_TEMP/release-tags.txt"
+          if grep -Fxq "$TAG" "$RUNNER_TEMP/release-tags.txt"; then echo 'Release already exists; refusing to replace it'; exit 1; fi
+          gh api "repos/$REPO/git/matching-refs/tags/$TAG" --jq '.[].ref' > "$RUNNER_TEMP/tag-refs.txt"
+          if grep -Fxq "refs/tags/$TAG" "$RUNNER_TEMP/tag-refs.txt"; then echo 'Tag already exists; refusing to replace it'; exit 1; fi
+
+      - name: Reverify pinned APK, version and original signer
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/higi-normal-release"
+          mkdir -p "$work/old" "$work/out"
+          curl --fail --silent --show-error --location --retry 3 --header "Authorization: Bearer $GH_TOKEN" --header 'Accept: application/vnd.github+json' --output "$work/artifact.zip" "https://api.github.com/repos/$REPO/actions/artifacts/$ARTIFACT_ID/zip"
+          printf '%s  %s\n' "$ZIP_SHA" "$work/artifact.zip" | sha256sum -c -
+          python3 - "$work" <<'PY'
+          import pathlib, sys, zipfile
+          work = pathlib.Path(sys.argv[1])
+          with zipfile.ZipFile(work/'artifact.zip') as z:
+              assert z.namelist() == ['app-debug.apk'], z.namelist()
+              assert z.testzip() is None
+              assert z.getinfo('app-debug.apk').file_size == 44373031
+              (work/'candidate.apk').write_bytes(z.read('app-debug.apk'))
+          PY
+          printf '%s  %s\n' "$APK_SHA" "$work/candidate.apk" | sha256sum -c -
+          gh release download "$PREVIOUS_TAG" --repo "$REPO" --pattern 'Higi-latest.apk' --dir "$work/old"
+          printf '%s  %s\n' "$PREVIOUS_APK_SHA" "$work/old/Higi-latest.apk" | sha256sum -c -
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          test -n "$sdk"
+          aapt=$(find "$sdk/build-tools" -name aapt -type f | sort -V | tail -n 1)
+          signer=$(find "$sdk/build-tools" -name apksigner -type f | sort -V | tail -n 1)
+          test -x "$aapt" && test -x "$signer"
+          "$aapt" dump badging "$work/candidate.apk" > "$work/badging.txt"
+          grep -F "package: name='com.example.hebrewcrossword' versionCode='$CODE' versionName='$VERSION'" "$work/badging.txt"
+          for apk in "$work/old/Higi-latest.apk" "$work/candidate.apk"; do
+            "$signer" verify --print-certs "$apk" > "$work/signature.txt"
+            test "$(grep -c '^Signer #[0-9]* certificate SHA-256 digest:' "$work/signature.txt")" = 1
+            grep -Fx "Signer #1 certificate SHA-256 digest: $SIGNER_SHA" "$work/signature.txt"
+          done
+          cp "$work/candidate.apk" "$work/out/Higi-$VERSION.apk"
+          cp "$work/candidate.apk" "$work/out/Higi-latest.apk"
+          (cd "$work/out" && sha256sum "Higi-$VERSION.apk" Higi-latest.apk > SHA256SUMS.txt)
+          {
+            printf 'Higi %s\n\nversionCode: %s\nAPK SHA-256: %s\nSigner SHA-256: %s\n\n' "$VERSION" "$CODE" "$APK_SHA" "$SIGNER_SHA"
+            printf '%s\n' 'Normal update for Dekel Bano Monday and Wednesday. Exact-series, physically verified 9x9 grid fallback and conservative local OCR crop improvements for future puzzles.' 'Other series and AI request logic are unchanged by the Dekel patch. No Firebase deployment or retrospective canonical rewrite.' 'Android build, unit tests, instrumentation compilation and original signing certificate verified. Native Android OCR replay of the twelve historical fixtures has not yet been executed; uncertain crop proposals remain administrator-review only.' 'Published from the pinned signed QA artifact on explicit release request. No forced update.'
+          } > "$work/notes.txt"
+
+      - name: Create draft, verify assets, then publish as latest normal release
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/higi-normal-release"
+          # Recheck latest immediately before modifying the public release list.
+          test "$(gh api "repos/$REPO/releases/latest" --jq .tag_name)" = "$PREVIOUS_TAG"
+          gh release create "$TAG" "$work/out/Higi-$VERSION.apk" "$work/out/Higi-latest.apk" "$work/out/SHA256SUMS.txt" --repo "$REPO" --draft --target "$BUILD_SHA" --title "Higi $VERSION" --notes-file "$work/notes.txt"
+          gh api --paginate "repos/$REPO/releases?per_page=100" --jq ".[] | select(.tag_name == \"$TAG\")" > "$work/draft.json"
+          jq -e --arg tag "$TAG" --arg name "Higi-$VERSION.apk" --arg digest "sha256:$APK_SHA" '.tag_name == $tag and .draft == true and .prerelease == false and ([.assets[] | select(.name == $name or .name == "Higi-latest.apk")] | length == 2) and ([.assets[] | select(.name == $name or .name == "Higi-latest.apk") | select(.digest == $digest and .size == 44373031)] | length == 2)' "$work/draft.json"
+          for name in "Higi-$VERSION.apk" 'Higi-latest.apk'; do
+            id=$(jq -er --arg name "$name" '.assets[] | select(.name == $name) | .id' "$work/draft.json")
+            curl --fail --silent --show-error --location --retry 3 --header "Authorization: Bearer $GH_TOKEN" --header 'Accept: application/octet-stream' --header 'X-GitHub-Api-Version: 2022-11-28' --output "$work/verify-$name" "https://api.github.com/repos/$REPO/releases/assets/$id"
+            printf '%s  %s\n' "$APK_SHA" "$work/verify-$name" | sha256sum -c -
+          done
+          test "$(gh api "repos/$REPO/releases/latest" --jq .tag_name)" = "$PREVIOUS_TAG"
+          gh release edit "$TAG" --repo "$REPO" --draft=false --latest
+          for attempt in $(seq 1 6); do
+            gh api "repos/$REPO/releases/latest" > "$work/published.json"
+            if jq -e --arg tag "$TAG" --arg digest "sha256:$APK_SHA" '.tag_name == $tag and .draft == false and .prerelease == false and ([.assets[] | select(.name == "Higi-latest.apk" and .digest == $digest)] | length == 1)' "$work/published.json"; then
+              echo "Verified updater-visible normal release: https://github.com/$REPO/releases/tag/$TAG"
+              exit 0
+            fi
+            sleep 5
+          done
+          echo 'Published release could not be verified as latest; inspect before retrying.'
+          exit 1
