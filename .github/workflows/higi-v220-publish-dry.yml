@@ -1,0 +1,127 @@
+name: Higi 0.15.220 - publish verified DRY only
+on:
+  push:
+    branches: ['qa/v0.15.220-admin-tools-dry']
+    paths: ['.github/workflows/higi-v220-publish-dry.yml']
+permissions:
+  contents: write
+  actions: read
+  statuses: write
+concurrency:
+  group: higi-v220-publish-dry
+  cancel-in-progress: false
+jobs:
+  publish-dry:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: higicrossword/Higi-Releases
+      BUILD_RUN: '46282062065'
+      BUILD_SHA: db70f35f5d4f90b5743337331a0a96b32b7cc4b5
+      ARTIFACT_ID: '15318014074'
+      ZIP_SHA: b9e854252283333a6af0381d1834710893e179d04cbc1798652f03fadf0fb65f
+      SIGNER_SHA: 3d3045b10214de7fdc3f08c254a3475d95fa2294cd8fcfa5afcb768f46735599
+      VERSION: '0.15.220'
+      CODE: '370'
+      TAG: v0.15.220-DRY
+    steps:
+      - name: Report run link
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api --method POST "repos/$REPO/statuses/$GITHUB_SHA" -f state=pending -f context=higi-v220-dry-publish -f target_url="$GITHUB_SERVER_URL/$REPO/actions/runs/$GITHUB_RUN_ID" -f description="Verifying DRY distribution"
+      - name: Verify successful pinned QA and prepare distribution
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/higi-dry"
+          mkdir -p "$work/out"
+          gh api "repos/$REPO/actions/runs/$BUILD_RUN" > "$work/build.json"
+          jq -e --arg sha "$BUILD_SHA" '.head_sha == $sha and .head_branch == "qa/v0.15.220-admin-tools-dry" and .status == "completed" and .conclusion == "success"' "$work/build.json"
+          gh api "repos/$REPO/actions/artifacts/$ARTIFACT_ID" > "$work/artifact.json"
+          jq -e --arg digest "sha256:$ZIP_SHA" --argjson run "$BUILD_RUN" '.name == "Higi-0.15.220-DRY-RC" and .expired == false and .digest == $digest and .workflow_run.id == $run' "$work/artifact.json"
+          gh api "repos/$REPO/releases/latest" > "$work/normal.json"
+          jq -e '.draft == false and .prerelease == false and .tag_name == "v0.15.219"' "$work/normal.json"
+          gh api --paginate "repos/$REPO/releases?per_page=100" --jq '.[].tag_name' > "$work/tags"
+          if grep -Fxq "$TAG" "$work/tags"; then echo "Refusing to overwrite existing release"; exit 1; fi
+          gh api "repos/$REPO/git/matching-refs/tags/$TAG" --jq '.[].ref' > "$work/refs"
+          if grep -Fxq "refs/tags/$TAG" "$work/refs"; then echo "Refusing to overwrite existing tag"; exit 1; fi
+          curl --fail --silent --show-error --location --retry 3 --header "Authorization: Bearer $GH_TOKEN" --header 'Accept: application/vnd.github+json' --output "$work/artifact.zip" "https://api.github.com/repos/$REPO/actions/artifacts/$ARTIFACT_ID/zip"
+          printf '%s  %s\n' "$ZIP_SHA" "$work/artifact.zip" | sha256sum -c -
+          python3 - "$work" <<'PY'
+          import pathlib, sys, zipfile
+          p=pathlib.Path(sys.argv[1])
+          with zipfile.ZipFile(p/'artifact.zip') as z:
+              assert z.namelist()==['app-debug.apk'],z.namelist()
+              assert z.testzip() is None
+              assert 1000000 <= z.getinfo('app-debug.apk').file_size <= 200000000
+              (p/'candidate.apk').write_bytes(z.read('app-debug.apk'))
+          PY
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          test -n "$sdk"
+          if test -x "$sdk/build-tools/35.0.0/aapt" && test -x "$sdk/build-tools/35.0.0/apksigner"; then
+            aapt="$sdk/build-tools/35.0.0/aapt"
+            signer="$sdk/build-tools/35.0.0/apksigner"
+          else
+            aapt=$(find "$sdk/build-tools" -name aapt -type f | sort -V | tail -n 1)
+            signer=$(find "$sdk/build-tools" -name apksigner -type f | sort -V | tail -n 1)
+          fi
+          test -x "$aapt"; test -x "$signer"
+          "$aapt" dump badging "$work/candidate.apk" > "$work/badging.txt"
+          grep -F "package: name='com.example.hebrewcrossword' versionCode='$CODE' versionName='$VERSION'" "$work/badging.txt"
+          "$signer" verify --verbose --print-certs "$work/candidate.apk" > "$work/signature.txt" 2>&1
+          python3 - "$work" <<'PY'
+          import hashlib,json,os,pathlib,re,sys
+          p=pathlib.Path(sys.argv[1]); out=p/'out'; env=os.environ
+          expected=env['SIGNER_SHA']
+          txt=(p/'signature.txt').read_text()
+          digs={m.replace(':','').lower() for m in re.findall(r'(?im)^.*?\bcertificate\s+SHA-?256\s+digest\s*:\s*([0-9a-f:]+)\s*$',txt)}
+          assert digs=={expected},digs
+          counts=re.findall(r'(?im)^\s*Number of signers\s*:\s*(\d+)\s*$',txt)
+          assert not counts or all(c=='1' for c in counts)
+          apk=(p/'candidate.apk').read_bytes()
+          name=f"Higi-{env['VERSION']}-DRY.apk"
+          h=hashlib.sha256(apk).hexdigest()
+          (out/name).write_bytes(apk)
+          manifest=dict(schemaVersion=1,channel='dry',repository=env['REPO'],packageName='com.example.hebrewcrossword',tag=env['TAG'],versionName=env['VERSION'],versionCode=int(env['CODE']),assetName=name,sha256=h,signerSha256=expected)
+          (out/'Higi-Dry-Manifest.json').write_text(json.dumps(manifest,indent=2)+'\n',encoding='utf-8')
+          (out/'SHA256SUMS.txt').write_text(f'{h}  {name}\n',encoding='utf-8')
+          (p/'notes.txt').write_text(f"Higi {env['VERSION']}-DRY\n\nversionCode: {env['CODE']}\nAPK SHA-256: {h}\nSigner SHA-256: {expected}\n\nAdministrator tools restored; grouped responsive management menu; OCR diagnostics and export available in both build channels. Built from v219 with Dekel fixes preserved. Normal and DRY compilation, unit tests and signing verified. No Firebase deployment or Canonical rewrite. DRY prerelease only.\n",encoding='utf-8')
+          print('APK SHA-256:',h)
+          PY
+          (cd "$work/out" && sha256sum * > "$work/asset-digests.txt")
+      - name: Publish exact signed DRY APK and metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/higi-dry"
+          test "$(gh api "repos/$REPO/releases/latest" --jq .tag_name)" = "v0.15.219"
+          gh release create "$TAG" "$work/out/Higi-$VERSION-DRY.apk" "$work/out/Higi-Dry-Manifest.json" "$work/out/SHA256SUMS.txt" --repo "$REPO" --draft --prerelease --latest=false --target "$BUILD_SHA" --title "Higi $VERSION-DRY" --notes-file "$work/notes.txt"
+          gh api --paginate "repos/$REPO/releases?per_page=100" --jq ".[] | select(.tag_name == \"$TAG\")" > "$work/draft.json"
+          jq -e --arg tag "$TAG" '.tag_name == $tag and .draft == true and .prerelease == true and (.assets|length)==3' "$work/draft.json"
+          while read -r sha name; do
+            id=$(jq -er --arg n "$name" --arg d "sha256:$sha" '.assets[] | select(.name==$n and .digest==$d and .state=="uploaded") | .id' "$work/draft.json")
+            curl --fail --silent --show-error --location --retry 3 --header "Authorization: Bearer $GH_TOKEN" --header 'Accept: application/octet-stream' --output "$work/verify-$name" "https://api.github.com/repos/$REPO/releases/assets/$id"
+            printf '%s  %s\n' "$sha" "$work/verify-$name" | sha256sum -c -
+          done < "$work/asset-digests.txt"
+          gh release edit "$TAG" --repo "$REPO" --draft=false --prerelease --latest=false
+          for attempt in $(seq 1 8); do
+            gh api "repos/$REPO/releases/tags/$TAG" > "$work/published.json"
+            if jq -e --arg tag "$TAG" --arg apk "Higi-$VERSION-DRY.apk" '.tag_name==$tag and .draft==false and .prerelease==true and ([.assets[]|select(.name==$apk or .name=="SHA256SUMS.txt" or .name=="Higi-Dry-Manifest.json")|select(.state=="uploaded")]|length)==3' "$work/published.json"; then
+              test "$(gh api "repos/$REPO/releases/latest" --jq .tag_name)" = "v0.15.219"
+              echo "DRY UPDATE READY: https://github.com/$REPO/releases/tag/$TAG"
+              exit 0
+            fi
+            sleep 3
+          done
+          exit 1
+      - name: Report final result
+        if: ${{ always() }}
+        shell: bash
+        env:
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          set -euo pipefail
+          case "$JOB_STATUS" in success) state=success;; failure) state=failure;; *) state=error;; esac
+          gh api --method POST "repos/$REPO/statuses/$GITHUB_SHA" -f state="$state" -f context=higi-v220-dry-publish -f target_url="$GITHUB_SERVER_URL/$REPO/actions/runs/$GITHUB_RUN_ID" -f description="DRY distribution $JOB_STATUS"
