@@ -39,7 +39,7 @@ internal object CanonicalPrintedSource {
     internal fun target(key:String,grid:String):Target? {
         val issue=identity(key)?:return null
         if(!hex.matches(grid))return null
-        return Target(issue,grid,digest(("canonical-printed-source-v1\n"+issue+"\n"+grid).toByteArray(Charsets.UTF_8)))
+        return Target(issue,grid,"printed-v1-"+digest(("canonical-printed-source-v1\n"+issue+"\n"+grid).toByteArray(Charsets.UTF_8)))
     }
     private fun target(key:String,cw:Crossword)=target(key,AnswerChecking.signature(cw))
     fun eligible(key:String,cw:Crossword):Boolean = target(key,cw)!=null
@@ -76,9 +76,11 @@ internal object CanonicalPrintedSource {
     }
 
     private fun authenticated(ready:(String,FirebaseDatabase)->Unit,failed:(Throwable)->Unit){
-        val app=runCatching{FirebaseApp.getInstance()}.getOrElse{failed(it);return}
-        val auth=FirebaseAuth.getInstance(app)
-        val db=FirebaseDatabase.getInstance(app,AdminAccess.DATABASE_URL)
+        val services=runCatching{
+            val app=FirebaseApp.getInstance()
+            FirebaseAuth.getInstance(app) to FirebaseDatabase.getInstance(app,AdminAccess.DATABASE_URL)
+        }.getOrElse{failed(it);return}
+        val (auth,db)=services
         auth.currentUser?.uid?.let{ready(it,db);return}
         auth.signInAnonymously().addOnSuccessListener{result->
             val uid=result.user?.uid
@@ -96,7 +98,8 @@ internal object CanonicalPrintedSource {
         val sha=snapshot.child("canonicalPrintSha256").getValue(String::class.java).orEmpty()
         val url=snapshot.child("imageUrl").getValue(String::class.java).orEmpty()
         require(revision>0L && hex.matches(sha) && CanonicalSourceImageStorage.isManagedUrl(url))
-        require(url.length<=2500 && url.contains(sha+".png"))
+        val issueHash=digest((t.issue+"\n"+t.grid).toByteArray(Charsets.UTF_8))
+        require(url.length<=2500 && java.net.URI(url).rawPath.orEmpty().contains(issueHash+"%2F"+sha+".png"))
         return Photo(revision,sha,url)
     }
 
@@ -123,7 +126,7 @@ internal object CanonicalPrintedSource {
                             try {
                                 require(temp.length() in 1L..(16L*1024*1024) && digest(temp.readBytes())==remote.sha){"Canonical photo hash mismatch"}
                                 val image=ImageLoader.load(temp)
-                                image.recycle()
+                                try { require(hasOutsideGridSpace(image,cw)){"Canonical photo does not contain matching printed page"} } finally { image.recycle() }
                                 FileOutputStream(pending).use{out->
                                     temp.inputStream().use{it.copyTo(out)}
                                     out.fd.sync()
@@ -179,7 +182,7 @@ internal object CanonicalPrintedSource {
         if(fraction !in 0.01f..0.85f)return false
         val corners=listOf(PointF(b.left,b.top),PointF(b.right,b.top),PointF(b.right,b.bottom),PointF(b.left,b.bottom))
         val outcome=HigiLocalOcrCropEngine.locate(context,bitmap,cw,corners)
-        return outcome.trusted.size>=2
+        return outcome.trusted.size>=2 && outcome.ocrLineCount>=2
     }
 
     /** Explicit confirmed administrator command only, allowed in both channels.
