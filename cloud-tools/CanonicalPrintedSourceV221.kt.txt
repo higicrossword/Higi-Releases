@@ -42,6 +42,8 @@ internal object CanonicalPrintedSource {
         return Target(issue,grid,digest(("canonical-printed-source-v1\n"+issue+"\n"+grid).toByteArray(Charsets.UTF_8)))
     }
     private fun target(key:String,cw:Crossword)=target(key,AnswerChecking.signature(cw))
+    fun eligible(key:String,cw:Crossword):Boolean = target(key,cw)!=null
+    fun isIsrael(key:String):Boolean = identity(key)?.startsWith("ISRAEL_HAYOM:")==true
     private fun prefs(context:Context)=context.applicationContext.getSharedPreferences("canonical-printed-source-v221",Context.MODE_PRIVATE)
     private fun folder(context:Context)=File(context.filesDir,"canonical-printed-source").apply{mkdirs()}
     private fun file(context:Context,t:Target,sha:String)=File(folder(context),t.node+"-"+sha+".png")
@@ -94,6 +96,7 @@ internal object CanonicalPrintedSource {
         val sha=snapshot.child("canonicalPrintSha256").getValue(String::class.java).orEmpty()
         val url=snapshot.child("imageUrl").getValue(String::class.java).orEmpty()
         require(revision>0L && hex.matches(sha) && CanonicalSourceImageStorage.isManagedUrl(url))
+        require(url.length<=2500 && url.contains(sha+".png"))
         return Photo(revision,sha,url)
     }
 
@@ -155,6 +158,20 @@ internal object CanonicalPrintedSource {
         val fraction=(b.width*b.height)/(bitmap.width.toFloat()*bitmap.height.toFloat())
         return fraction in 0.01f..0.85f
     }
+    private val localChecks=linkedMapOf<String,Boolean>()
+    fun localFullPage(file:File,cw:Crossword):Boolean {
+        val key=file.absolutePath+":"+file.length()+":"+file.lastModified()+":"+AnswerChecking.signature(cw)
+        synchronized(localChecks){localChecks[key]?.let{return it}}
+        val valid=runCatching{
+            val b=ImageLoader.load(file)
+            try{hasOutsideGridSpace(b,cw)}finally{b.recycle()}
+        }.getOrDefault(false)
+        synchronized(localChecks){
+            if(localChecks.size>=64)localChecks.clear()
+            localChecks[key]=valid
+        }
+        return valid
+    }
     fun validateFullPage(context:Context,bitmap:Bitmap,cw:Crossword):Boolean {
         val located=matchingGrid(bitmap,cw)?:return false
         val b=located.bounds
@@ -176,6 +193,11 @@ internal object CanonicalPrintedSource {
         AdminAccess(app).loadRole{role->
             if(role==AdminAccess.Role.NONE){done(Result.failure(SecurityException("נדרשת הרשאת מנהל")));return@loadRole}
             worker.execute{
+                val validation=runCatching{validateFullPage(app,bitmap,cw)}
+                if(!validation.getOrDefault(false)){
+                    done(Result.failure(validation.exceptionOrNull()?:IllegalArgumentException("לא אומתה תמונה מלאה הכוללת רשת זהה והגדרות")))
+                    return@execute
+                }
                 CanonicalSourceImageStorage.upload(app,t.issue+"\n"+t.grid,bitmap,explicitDryAdminPublish=true){uploaded->
                     val image=uploaded.getOrElse{done(Result.failure(it));return@upload}
                     authenticated({uid,db->
