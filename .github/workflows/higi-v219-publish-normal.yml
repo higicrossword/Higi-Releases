@@ -71,15 +71,43 @@ jobs:
           printf '%s  %s\n' "$PREVIOUS_APK_SHA" "$work/old/Higi-latest.apk" | sha256sum -c -
           sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
           test -n "$sdk"
-          aapt=$(find "$sdk/build-tools" -name aapt -type f | sort -V | tail -n 1)
-          signer=$(find "$sdk/build-tools" -name apksigner -type f | sort -V | tail -n 1)
+          # Prefer the stable Android 35 tools used for this app's compile SDK.
+          if test -x "$sdk/build-tools/35.0.0/aapt" && test -x "$sdk/build-tools/35.0.0/apksigner"; then
+            aapt="$sdk/build-tools/35.0.0/aapt"
+            signer="$sdk/build-tools/35.0.0/apksigner"
+          else
+            aapt=$(find "$sdk/build-tools" -name aapt -type f | sort -V | tail -n 1)
+            signer=$(find "$sdk/build-tools" -name apksigner -type f | sort -V | tail -n 1)
+          fi
           test -x "$aapt" && test -x "$signer"
+          printf 'APK signature tool: %s\n' "$signer"
+          "$signer" version
           "$aapt" dump badging "$work/candidate.apk" > "$work/badging.txt"
           grep -F "package: name='com.example.hebrewcrossword' versionCode='$CODE' versionName='$VERSION'" "$work/badging.txt"
           for apk in "$work/old/Higi-latest.apk" "$work/candidate.apk"; do
-            "$signer" verify --print-certs "$apk" > "$work/signature.txt"
-            test "$(grep -c '^Signer #[0-9]* certificate SHA-256 digest:' "$work/signature.txt")" = 1
-            grep -Fx "Signer #1 certificate SHA-256 digest: $SIGNER_SHA" "$work/signature.txt"
+            echo "Verifying $(basename "$apk")"
+            if ! "$signer" verify --verbose --print-certs "$apk" > "$work/signature.txt" 2>&1; then
+              cat "$work/signature.txt"
+              echo 'APK cryptographic verification failed'
+              exit 1
+            fi
+            cat "$work/signature.txt"
+            python3 - "$work/signature.txt" "$SIGNER_SHA" <<'PY'
+          import pathlib, re, sys
+          output = pathlib.Path(sys.argv[1]).read_text()
+          expected = sys.argv[2].lower()
+          # Match the certificate digest independently of presentation changes.
+          # Never accept a missing digest, multiple distinct signer certificates,
+          # or a digest different from the original installed app certificate.
+          matches = re.findall(r"(?im)^.*?\bcertificate\s+SHA-?256\s+digest\s*:\s*([0-9a-f:]+)\s*$", output)
+          digests = {m.replace(":", "").lower() for m in matches}
+          counts = re.findall(r"(?im)^\s*Number of signers\s*:\s*(\d+)\s*$", output)
+          if counts and any(c != "1" for c in counts):
+              raise SystemExit(f"Unexpected signer count: {counts}")
+          if digests != {expected} or len(expected) != 64:
+              raise SystemExit(f"Certificate SHA-256 mismatch or missing: {sorted(digests)}")
+          print("Verified original signer SHA-256:", expected)
+          PY
           done
           cp "$work/candidate.apk" "$work/out/Higi-$VERSION.apk"
           cp "$work/candidate.apk" "$work/out/Higi-latest.apk"
