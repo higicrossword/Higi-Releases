@@ -1,0 +1,29 @@
+package com.example.hebrewcrossword
+
+import org.junit.Assert.*
+import org.junit.Test
+
+class CanonicalPrintedSourceV221Test {
+    private val grid="a".repeat(64)
+    @Test fun directAndLegacyKeysResolveSamePrintedIssue(){
+        val expected=CanonicalPrintedSource.target("ISRAEL_HAYOM:20261127:SHAY_BIRMAN",grid)
+        assertNotNull(expected)
+        assertEquals(expected,CanonicalPrintedSource.target("ISRAEL_HAYOM_BIRMAN:20261127",grid))
+        assertEquals(expected,CanonicalPrintedSource.target("ISRAEL_HAYOM_BIRMAN:20261127:v:abcd",grid))
+        assertTrue(expected!!.node.startsWith("printed-v1-"))
+    }
+    @Test fun neverMixDatesOrGridLayouts(){
+        val a=CanonicalPrintedSource.target("ISRAEL_HAYOM:20261127:SHAY_BIRMAN",grid)
+        assertNotEquals(a,CanonicalPrintedSource.target("ISRAEL_HAYOM:20261120:SHAY_BIRMAN",grid))
+        assertNotEquals(a,CanonicalPrintedSource.target("ISRAEL_HAYOM:20261127:SHAY_BIRMAN","b".repeat(64)))
+        assertNull(CanonicalPrintedSource.target("ISRAEL_HAYOM:20261127:UNKNOWN",grid))
+        assertNull(CanonicalPrintedSource.target("ISRAEL_HAYOM:20261127:SHAY_BIRMAN","bad"))
+        assertNull(CanonicalPrintedSource.target("HAFUCH_DEKEL:20261127",grid))
+    }
+    @Test fun structuredSeriesHaveDisjointRecords(){
+        val a=CanonicalPrintedSource.target("ACROSS14:BARUCH:123",grid)
+        assertNotNull(a)
+        assertNotEquals(a,CanonicalPrintedSource.target("ACROSS14:TZAFNAT:123",grid))
+        assertNotEquals(a,CanonicalPrintedSource.target("INTEL:123",grid))
+    }
+}
