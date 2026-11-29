@@ -7,7 +7,8 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
+  statuses: write
 
 concurrency:
   group: higi-v220-admin-tools-dry
@@ -28,6 +29,14 @@ jobs:
       V218_SHA256: 2fbfdd46680c4a092170d9146f4242bd9f7d1eac4f72122b617d84ed52c2b2af
       V219_SHA256: 6951a422c6767bbbfd75824d68e080388b5e4d7bd03ef37436e240e4984e5ab9
     steps:
+      - name: Report exact run link for automated diagnosis
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $url = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
+          & gh api --method POST "repos/$env:REPO/statuses/$env:GITHUB_SHA" -f state=pending -f context=higi-v220-dry-qa -f target_url="$url" -f description="Signed DRY QA running"
+          if ($LASTEXITCODE -ne 0) { throw 'Could not publish build run link' }
+
       - name: Checkout exact candidate branch
         uses: actions/checkout@v4
         with:
@@ -194,3 +203,15 @@ jobs:
           name: Higi-0.15.220-DRY-RC
           path: ${{ env.HIGI_BUILT_APK }}
           retention-days: 7
+
+      - name: Report final QA result and run link
+        if: ${{ always() }}
+        shell: pwsh
+        env:
+          QA_JOB_STATUS: ${{ job.status }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $url = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
+          $state = switch ($env:QA_JOB_STATUS) { 'success' { 'success' } 'failure' { 'failure' } default { 'error' } }
+          & gh api --method POST "repos/$env:REPO/statuses/$env:GITHUB_SHA" -f state="$state" -f context=higi-v220-dry-qa -f target_url="$url" -f description="DRY QA $env:QA_JOB_STATUS"
+          if ($LASTEXITCODE -ne 0) { throw 'Could not publish final QA status' }
