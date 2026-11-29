@@ -1,0 +1,294 @@
+name: Higi 0.15.222 - verified normal release
+
+on:
+  push:
+    branches: ['release/v0.15.222-normal-canonical-source']
+    paths: ['.github/workflows/higi-v222-normal-canonical-source.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  statuses: write
+
+concurrency:
+  group: higi-public-normal-release
+  cancel-in-progress: false
+
+jobs:
+  build-test-candidate:
+    runs-on: windows-latest
+    timeout-minutes: 55
+    env:
+      REPO: higicrossword/Higi-Releases
+      GH_TOKEN: ${{ github.token }}
+      BASELINE_TAG: v0.15.175
+      BASELINE_ASSET: HebrewCrosswordApp_v0.15.175_SOURCE.zip
+      BASELINE_SHA256: AD14647EDF7FACD1D20309CFD2AE48CCA779288AD06488C4D80B2404D8933DD7
+      HIGI_VERSION: '0.15.222'
+      HIGI_CODE: '372'
+      V218_SHA256: 2fbfdd46680c4a092170d9146f4242bd9f7d1eac4f72122b617d84ed52c2b2af
+      V219_SHA256: 6951a422c6767bbbfd75824d68e080388b5e4d7bd03ef37436e240e4984e5ab9
+    steps:
+      - name: Report exact run link for automated diagnosis
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $url = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
+          & gh api --method POST "repos/$env:REPO/statuses/$env:GITHUB_SHA" -f state=pending -f context=higi-v222-normal-release -f target_url="$url" -f description="Signed normal release build running"
+          if ($LASTEXITCODE -ne 0) { throw 'Could not publish build run link' }
+
+      - name: Checkout exact candidate branch
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Require the sealed candidate patch before downloading source
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (!(Test-Path 'Higi_v0.15.219_candidate_patch.txt' -PathType Leaf)) { throw 'Upload the sealed v219 candidate patch file to this branch' }
+          # Windows checkout may translate LF to CRLF; verify the original LF text.
+          $candidateText = [IO.File]::ReadAllText((Join-Path $env:GITHUB_WORKSPACE 'Higi_v0.15.219_candidate_patch.txt')).Replace("`r`n","`n")
+          $candidateHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($candidateText))).ToLowerInvariant()
+          Write-Host "Normalized candidate SHA256: $candidateHash"
+          if ($candidateHash -ne 'feaac0588dfa707d6e6bff35d47abce8c9e73a8e5180b93cc3b0cb0bebe0c390') { throw 'Candidate text file SHA mismatch' }
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Set up Gradle 8.11.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+
+      - name: Download pinned private baseline and latest public APK
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $src = Join-Path $env:RUNNER_TEMP 'higi-source'
+          $base = Join-Path $env:RUNNER_TEMP 'higi-baseline'
+          New-Item -ItemType Directory -Force -Path $src,$base | Out-Null
+          $release = $null
+          for ($page = 1; $page -le 20; $page++) {
+            $raw = (& gh api "repos/$env:REPO/releases?per_page=100&page=$page" | Out-String)
+            if ($LASTEXITCODE -ne 0) { throw 'Failed listing releases' }
+            $items = @(($raw | ConvertFrom-Json))
+            $matches = @($items | Where-Object { $_.tag_name -eq $env:BASELINE_TAG })
+            if ($matches.Count -gt 1) { throw 'Ambiguous baseline tag' }
+            if ($matches.Count -eq 1) { $release = $matches[0]; break }
+            if ($items.Count -lt 100) { break }
+          }
+          if ($null -eq $release -or $release.draft -ne $true) { throw 'Expected a private draft 0.15.175 source' }
+          $assets = @($release.assets | Where-Object { $_.name -eq $env:BASELINE_ASSET })
+          if ($assets.Count -ne 1) { throw 'Missing or ambiguous baseline source ZIP' }
+          $asset = $assets[0]
+          $zip = Join-Path $src $env:BASELINE_ASSET
+          & curl.exe --silent --show-error --fail --location --retry 3 `
+            --header "Authorization: Bearer $env:GH_TOKEN" `
+            --header 'Accept: application/octet-stream' `
+            --header 'X-GitHub-Api-Version: 2022-11-28' --output $zip `
+            "https://api.github.com/repos/$env:REPO/releases/assets/$($asset.id)"
+          if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $zip)) { throw 'Cannot download baseline ZIP' }
+          if ((Get-Item -LiteralPath $zip).Length -ne [long]$asset.size) { throw 'Baseline ZIP length mismatch' }
+          if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $env:BASELINE_SHA256) { throw 'Baseline SHA256 mismatch' }
+          & gh release download --repo $env:REPO --pattern Higi-latest.apk --dir $base
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot download current published APK' }
+          $extract = Join-Path $env:RUNNER_TEMP 'higi-extracted'
+          Expand-Archive -LiteralPath $zip -DestinationPath $extract -Force
+          $gradleFiles = @(Get-ChildItem -Path $extract -Filter build.gradle.kts -Recurse -File | Where-Object { $_.Directory.Name -eq 'app' })
+          if ($gradleFiles.Count -ne 1) { throw 'Expected exactly one app/build.gradle.kts' }
+          $root = $gradleFiles[0].Directory.Parent.FullName
+          Add-Content -Path $env:GITHUB_ENV -Value "HIGI_ROOT=$root"
+
+      - name: Reconstruct exact v218 and apply v219 candidate patch
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $base = Join-Path $env:GITHUB_WORKSPACE 'cloud-patches/v0.15.218-from-v0.15.175.patch.xz.b64'
+          $candidate = Join-Path $env:GITHUB_WORKSPACE 'Higi_v0.15.219_candidate_patch.txt'
+          $p218 = Join-Path $env:RUNNER_TEMP 'v218.patch'
+          $p219 = Join-Path $env:RUNNER_TEMP 'v219.patch'
+          foreach ($pair in @(@($base,$p218,$env:V218_SHA256),@($candidate,$p219,$env:V219_SHA256))) {
+            & python -c 'import base64,hashlib,lzma,pathlib,sys; raw=lzma.decompress(base64.b64decode("".join(pathlib.Path(sys.argv[1]).read_text().split()),validate=True)); assert hashlib.sha256(raw).hexdigest()==sys.argv[3]; pathlib.Path(sys.argv[2]).write_bytes(raw)' $pair[0] $pair[1] $pair[2]
+            if ($LASTEXITCODE -ne 0) { throw 'Source patch SHA validation failed' }
+            & git -C "$env:HIGI_ROOT" apply --check $pair[1]
+            if ($LASTEXITCODE -ne 0) { throw 'Source patch check failed' }
+            & git -C "$env:HIGI_ROOT" apply $pair[1]
+            if ($LASTEXITCODE -ne 0) { throw 'Source patch application failed' }
+          }
+          Set-Location -LiteralPath $env:HIGI_ROOT
+          & python tools/sync-release-version.py --check
+          if ($LASTEXITCODE -ne 0) { throw 'Version metadata inconsistent' }
+
+      - name: Apply scoped admin changes and verify source invariants
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & python (Join-Path $env:GITHUB_WORKSPACE 'higi-v220-admin-tools.py') "$env:HIGI_ROOT"
+          if ($LASTEXITCODE -ne 0) { throw 'Admin tools source patch failed' }
+
+      - name: Apply image-only canonical source changes
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & python (Join-Path $env:GITHUB_WORKSPACE 'cloud-tools/higi-v221-apply.py') "$env:HIGI_ROOT"
+          if ($LASTEXITCODE -ne 0) { throw 'v221 source overlay failed' }
+
+      - name: Bump only release metadata from verified v221 source
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Set-Location -LiteralPath $env:HIGI_ROOT
+          & python -c 'from pathlib import Path; import re; p=Path("app/build.gradle.kts"); s=p.read_text(encoding="utf-8"); s,n=re.subn(r"(?m)^([ \t]*versionCode[ \t]*=[ \t]*)371[ \t]*$",r"\g<1>372",s); assert n==1; s,n=re.subn(r"(?m)^([ \t]*versionName[ \t]*=[ \t]*)"+chr(34)+r"0\.15\.221"+chr(34)+r"[ \t]*$",r"\g<1>"+chr(34)+"0.15.222"+chr(34),s); assert n==1; p.write_text(s,encoding="utf-8",newline="\n")'
+          if ($LASTEXITCODE -ne 0) { throw 'Version bump failed' }
+          & python tools/sync-release-version.py --write
+          if ($LASTEXITCODE -ne 0) { throw 'Metadata sync failed' }
+          & python tools/sync-release-version.py --check
+          if ($LASTEXITCODE -ne 0) { throw 'Metadata check failed' }
+
+      - name: Restore original app signing key
+        shell: pwsh
+        env:
+          HIGI_DEBUG_KEYSTORE_B64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_B64 }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ([string]::IsNullOrWhiteSpace($env:HIGI_DEBUG_KEYSTORE_B64)) { throw 'Original signing key secret is unavailable' }
+          $dir = Join-Path $env:USERPROFILE '.android'
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          [IO.File]::WriteAllBytes((Join-Path $dir 'debug.keystore'),[Convert]::FromBase64String($env:HIGI_DEBUG_KEYSTORE_B64))
+          if ((Get-Item (Join-Path $dir 'debug.keystore')).Length -lt 512) { throw 'Signing key is unexpectedly short' }
+
+      - name: Verify normal-channel compilation and tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Set-Location -LiteralPath $env:HIGI_ROOT
+          & gradle --no-daemon -PhigiDryBuild=false clean testDebugUnitTest compileDebugAndroidTestKotlin assembleDebug
+          if ($LASTEXITCODE -ne 0) { throw 'Normal-channel build or tests failed' }
+          $config = Join-Path $env:HIGI_ROOT 'app/build/generated/source/buildConfig/debug/com/example/hebrewcrossword/BuildConfig.java'
+          if (!(Test-Path $config) -or (Get-Content -Raw $config) -notmatch 'HIGI_DRY_BUILD\s*=\s*false') { throw 'Not a normal-channel candidate' }
+
+          $apk = Join-Path $env:HIGI_ROOT 'app/build/outputs/apk/debug/app-debug.apk'
+          if (!(Test-Path $apk)) { throw 'APK missing' }
+          Add-Content -Path $env:GITHUB_ENV -Value "HIGI_BUILT_APK=$apk"
+
+      - name: Verify version, package and original signing certificate
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $sdk = $env:ANDROID_HOME
+          if (!$sdk) { $sdk = $env:ANDROID_SDK_ROOT }
+          if (!$sdk) { throw 'Android SDK unavailable' }
+          $tools = Join-Path $sdk 'build-tools'
+          $aapt = @(Get-ChildItem $tools -Filter aapt.exe -Recurse -File | Sort-Object FullName -Descending | Select-Object -First 1)
+          $signer = @(Get-ChildItem $tools -Filter apksigner.bat -Recurse -File | Sort-Object FullName -Descending | Select-Object -First 1)
+          if (!$aapt -or !$signer) { throw 'Android packaging tools unavailable' }
+          $apk = $env:HIGI_BUILT_APK
+          $line = (& ($aapt[0].FullName) dump badging $apk | Select-String '^package:').ToString()
+          $expected = "name='com.example.hebrewcrossword' versionCode='$($env:HIGI_CODE)' versionName='$($env:HIGI_VERSION)'"
+          if (!$line.Contains($expected)) { throw "Wrong APK package/version: $line" }
+          $baseline = Join-Path $env:RUNNER_TEMP 'higi-baseline/Higi-latest.apk'
+          $oldCert = (& ($signer[0].FullName) verify --print-certs $baseline 2>&1 | Out-String)
+          if ($LASTEXITCODE -ne 0) { throw 'Baseline APK signature is invalid' }
+          $newCert = (& ($signer[0].FullName) verify --print-certs $apk 2>&1 | Out-String)
+          if ($LASTEXITCODE -ne 0) { throw 'New APK signature is invalid' }
+          $re = '(?i)certificate\s+SHA-?256\s+digest\s*:\s*([0-9a-f:]+)'
+          $old = ([regex]::Match($oldCert,$re).Groups[1].Value -replace '[^0-9A-Fa-f]','').ToLowerInvariant()
+          $new = ([regex]::Match($newCert,$re).Groups[1].Value -replace '[^0-9A-Fa-f]','').ToLowerInvariant()
+          if ($old -ne '3d3045b10214de7fdc3f08c254a3475d95fa2294cd8fcfa5afcb768f46735599' -or $new -ne $old) { throw 'Signing certificate mismatch: cannot upgrade installed Higi' }
+          Add-Content -Path $env:GITHUB_ENV -Value "HIGI_VERIFIED_SIGNER=$new"
+          Write-Host 'Validated signed NORMAL candidate APK with the installed app certificate.'
+
+      - name: Upload signed candidate for QA only
+        uses: actions/upload-artifact@v4
+        with:
+          name: Higi-0.15.222-normal-RC
+          path: ${{ env.HIGI_BUILT_APK }}
+          retention-days: 7
+
+      - name: Publish verified regular update with original signer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = "v$env:HIGI_VERSION"
+          $previous = (& gh api "repos/$env:REPO/releases/latest" | Out-String | ConvertFrom-Json)
+          if ($LASTEXITCODE -ne 0 -or $previous.tag_name -ne 'v0.15.219' -or $previous.draft -or $previous.prerelease) { throw 'Unexpected prior normal release' }
+          $oldAsset = @($previous.assets | Where-Object {$_.name -eq 'Higi-latest.apk' -and $_.digest -eq 'sha256:7fc9e27b588d887fb7497c6cd7efa690c4538fec622193bfcc7c646e8cb7a10e'})
+          if ($oldAsset.Count -ne 1) { throw 'Prior public APK digest mismatch' }
+          $tags = @(& gh api --paginate "repos/$env:REPO/releases?per_page=100" --jq '.[].tag_name')
+          if ($LASTEXITCODE -ne 0 -or $tags -contains $tag) { throw 'Release already exists or listing failed; no overwrite' }
+          $refs = @(& gh api "repos/$env:REPO/git/matching-refs/tags/$tag" --jq '.[].ref')
+          if ($LASTEXITCODE -ne 0 -or $refs -contains "refs/tags/$tag") { throw 'Tag already exists or listing failed; no overwrite' }
+          $out = Join-Path $env:RUNNER_TEMP 'higi-v222-normal'
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          $name = "Higi-$env:HIGI_VERSION.apk"
+          $apk = Join-Path $out $name
+          $latestApk = Join-Path $out 'Higi-latest.apk'
+          Copy-Item -LiteralPath $env:HIGI_BUILT_APK -Destination $apk
+          Copy-Item -LiteralPath $apk -Destination $latestApk
+          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $apk).Hash.ToLowerInvariant()
+          $sumsPath = Join-Path $out 'SHA256SUMS.txt'
+          $notesPath = Join-Path $out 'notes.txt'
+          $nl = [Environment]::NewLine
+          [IO.File]::WriteAllText($sumsPath,("$hash  $name"+$nl+"$hash  Higi-latest.apk"+$nl),[Text.UTF8Encoding]::new($false))
+          $notes = @("Higi $env:HIGI_VERSION","","versionCode: $env:HIGI_CODE","APK SHA-256: $hash","Signer SHA-256: $env:HIGI_VERIFIED_SIGNER","","Normal release based on the exact v221 tested source. Canonical source-image synchronization for existing structured puzzles; preserves grids, clues, answers and rooms. Restores admin tools. Upload and local readback verified on administrator device. Normal build and unit tests passed. No Firebase rules changes. Forced update requires separate Remote Config publication after verifying this release.","") -join $nl
+          [IO.File]::WriteAllText($notesPath,$notes,[Text.UTF8Encoding]::new($false))
+          $current = (& gh api "repos/$env:REPO/releases/latest" --jq .tag_name | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0 -or $current -ne 'v0.15.219') { throw 'Prior latest changed' }
+          & gh release create $tag $apk $latestApk $sumsPath --repo $env:REPO --draft --latest=false --target $env:GITHUB_SHA --title "Higi $env:HIGI_VERSION" --notes-file $notesPath
+          if ($LASTEXITCODE -ne 0) { throw 'Draft creation failed' }
+          $rel = @()
+          for ($page=1; $page -le 20; $page++) {
+            $raw = (& gh api "repos/$env:REPO/releases?per_page=100&page=$page" | Out-String)
+            if ($LASTEXITCODE -ne 0) { throw 'Could not read draft metadata' }
+            $items = @($raw | ConvertFrom-Json)
+            $rel += @($items | Where-Object {$_.tag_name -eq $tag})
+            if ($items.Count -lt 100) { break }
+          }
+          if ($rel.Count -ne 1 -or !$rel[0].draft -or $rel[0].prerelease -or $rel[0].assets.Count -ne 3) { throw 'Draft metadata verification failed' }
+          foreach ($p in @($apk,$latestApk,$sumsPath)) {
+            $assetName = [IO.Path]::GetFileName($p)
+            $expectedHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $p).Hash.ToLowerInvariant()
+            $asset = @($rel[0].assets | Where-Object {$_.name -eq $assetName -and $_.state -eq 'uploaded'})
+            if ($asset.Count -ne 1 -or $asset[0].digest -ne "sha256:$expectedHash") { throw "Remote asset digest mismatch: $assetName" }
+            $verify = Join-Path $out "verified-$assetName"
+            & curl.exe --silent --show-error --fail --location --retry 3 --header "Authorization: Bearer $env:GH_TOKEN" --header 'Accept: application/octet-stream' --output $verify "https://api.github.com/repos/$env:REPO/releases/assets/$($asset[0].id)"
+            if ($LASTEXITCODE -ne 0 -or (Get-FileHash -Algorithm SHA256 -LiteralPath $verify).Hash.ToLowerInvariant() -ne $expectedHash) { throw "Downloaded asset verification failed: $assetName" }
+          }
+          $current = (& gh api "repos/$env:REPO/releases/latest" --jq .tag_name | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0 -or $current -ne 'v0.15.219') { throw 'Prior latest changed before publication' }
+          & gh release edit $tag --repo $env:REPO --draft=false --latest
+          if ($LASTEXITCODE -ne 0) { throw 'Normal publication failed' }
+          for ($attempt=1; $attempt -le 8; $attempt++) {
+            $published = (& gh api "repos/$env:REPO/releases/latest" | Out-String | ConvertFrom-Json)
+            if ($LASTEXITCODE -eq 0 -and $published.tag_name -eq $tag -and !$published.draft -and !$published.prerelease -and $published.assets.Count -eq 3) {
+              $publicApks = @($published.assets | Where-Object {($_.name -eq $name -or $_.name -eq 'Higi-latest.apk') -and $_.digest -eq "sha256:$hash" -and $_.state -eq 'uploaded'})
+              if ($publicApks.Count -eq 2 -and $published.body.Contains("versionCode: $env:HIGI_CODE") -and $published.body.Contains("APK SHA-256: $hash") -and $published.body.Contains("Signer SHA-256: $env:HIGI_VERIFIED_SIGNER")) {
+                Write-Host "NORMAL UPDATE READY: https://github.com/$env:REPO/releases/tag/$tag"
+                Write-Host "Remote Config gate may now target versionCode $env:HIGI_CODE; no config write performed."
+                return
+              }
+            }
+            Start-Sleep -Seconds 3
+          }
+          throw 'Published latest release verification failed'
+
+      - name: Report final QA result and run link
+        if: ${{ always() }}
+        shell: pwsh
+        env:
+          QA_JOB_STATUS: ${{ job.status }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $url = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
+          $state = switch ($env:QA_JOB_STATUS) { 'success' { 'success' } 'failure' { 'failure' } default { 'error' } }
+          & gh api --method POST "repos/$env:REPO/statuses/$env:GITHUB_SHA" -f state="$state" -f context=higi-v222-normal-release -f target_url="$url" -f description="Normal release $env:QA_JOB_STATUS"
+          if ($LASTEXITCODE -ne 0) { throw 'Could not publish final QA status' }
