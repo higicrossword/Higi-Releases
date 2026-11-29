@@ -1,0 +1,87 @@
+name: Higi 0.15.221 - repair DRY updater metadata only
+on:
+  push:
+    branches: ['qa/v0.15.221-canonical-source-image']
+    paths: ['.github/workflows/higi-v221-repair-updater-metadata.yml']
+permissions:
+  contents: write
+  actions: read
+concurrency:
+  group: higi-v221-repair-updater-metadata
+  cancel-in-progress: false
+jobs:
+  repair-metadata:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: higicrossword/Higi-Releases
+      TAG: v0.15.221-DRY
+      BUILD_RUN: '46295054238'
+      BUILD_SHA: b51159c5053a75c009d97b749aabc40d13a7c8af
+      RELEASE_ID: '462569732'
+      APK_SHA: 703f189ce103abe95f2209bc252949a8e3b819c71c162f12992087602e3014dc
+      MANIFEST_SHA: 85c317b1041bcb18705ba8aad02365d2338f37ad3ffe291bc9a94613a2dc8ac0
+      SUMS_SHA: fe4dc9db1eb47e628166fc8131d4aee4464ef2ba8f5c7434f74eccbbb728195c
+      SIGNER_SHA: 3d3045b10214de7fdc3f08c254a3475d95fa2294cd8fcfa5afcb768f46735599
+    steps:
+      - name: Verify exact existing release and signed build
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api "repos/$REPO/actions/runs/$BUILD_RUN" > build.json
+          jq -e --arg sha "$BUILD_SHA" '.head_sha==$sha and .status=="completed" and .conclusion=="success"' build.json
+          gh api "repos/$REPO/releases/tags/$TAG" > before.json
+          jq -e --arg tag "$TAG" --argjson id "$RELEASE_ID" '.id==$id and .tag_name==$tag and .draft==false and .prerelease==true and (.assets|length)==3' before.json
+          gh api "repos/$REPO/releases/latest" --jq .tag_name > normal-before.txt
+          for spec in "Higi-0.15.221-DRY.apk:$APK_SHA" "Higi-Dry-Manifest.json:$MANIFEST_SHA" "SHA256SUMS.txt:$SUMS_SHA"; do
+            name="${spec%%:*}"; digest="${spec#*:}"
+            id=$(jq -er --arg name "$name" --arg digest "sha256:$digest" '.assets[]|select(.name==$name and .digest==$digest and .state=="uploaded")|.id' before.json)
+            if [[ "$name" != *.apk ]]; then
+              curl --fail --silent --show-error --location --retry 3 --header "Authorization: Bearer $GH_TOKEN" --header 'Accept: application/octet-stream' --output "$name" "https://api.github.com/repos/$REPO/releases/assets/$id"
+              printf '%s  %s\n' "$digest" "$name" | sha256sum -c -
+            fi
+          done
+          jq -e --arg tag "$TAG" --arg sha "$APK_SHA" --arg signer "$SIGNER_SHA" --arg repo "$REPO" '.schemaVersion==1 and .channel=="dry" and .repository==$repo and .packageName=="com.example.hebrewcrossword" and .tag==$tag and .versionName=="0.15.221" and .versionCode==371 and .assetName=="Higi-0.15.221-DRY.apk" and .sha256==$sha and .signerSha256==$signer' Higi-Dry-Manifest.json
+          python3 - <<'PY'
+          import json,os,pathlib,re
+          p=pathlib.Path("SHA256SUMS.txt")
+          assert p.read_text().strip().split()==[os.environ["APK_SHA"],"Higi-0.15.221-DRY.apk"]
+          old=json.loads(pathlib.Path("before.json").read_text())["body"] or ""
+          fields=[("versionCode","371"),("APK SHA-256",os.environ["APK_SHA"]),("Signer SHA-256",os.environ["SIGNER_SHA"])]
+          for key,value in fields:
+              matches=re.findall(r"(?im)^\s*"+re.escape(key)+r":\s*(.*?)\s*$",old)
+              assert not matches or matches==[value], (key,matches)
+          clean=re.sub(r"(?im)^\s*(?:versionCode|APK SHA-256|Signer SHA-256):[^\n]*\n?", "\n", old).strip()
+          notes="Higi 0.15.221-DRY\n\n"+"\n".join(k+": "+v for k,v in fields)+"\n\n"+clean+"\n"
+          pathlib.Path("notes.txt").write_text(notes,encoding="utf-8")
+          PY
+      - name: Edit release body only
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api --method PATCH "repos/$REPO/releases/$RELEASE_ID" -F body=@notes.txt > updated.json
+          jq -e --argjson id "$RELEASE_ID" '.id==$id and .draft==false and .prerelease==true' updated.json
+      - name: Verify updater discovery and unchanged assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api "repos/$REPO/releases/tags/$TAG" > after.json
+          gh api "repos/$REPO/releases/latest" --jq .tag_name > normal-after.txt
+          cmp normal-before.txt normal-after.txt
+          gh api "repos/$REPO/releases?per_page=50&page=1" > listing.json
+          python3 - <<'PY'
+          import json,os,pathlib,re
+          before=json.loads(pathlib.Path("before.json").read_text())
+          after=json.loads(pathlib.Path("after.json").read_text())
+          listing=json.loads(pathlib.Path("listing.json").read_text())
+          listed=[x for x in listing if x.get("tag_name")==os.environ["TAG"]]
+          assert len(listed)==1
+          for r in (after,listed[0]):
+              assert r["id"]==int(os.environ["RELEASE_ID"]) and not r["draft"] and r["prerelease"]
+              body=r["body"]
+              for key,value in [("versionCode","371"),("APK SHA-256",os.environ["APK_SHA"]),("Signer SHA-256",os.environ["SIGNER_SHA"])]:
+                  assert re.findall(r"(?im)^\s*"+re.escape(key)+r":\s*(.*?)\s*$",body)==[value],key
+              assert sorted((a["id"],a["name"],a["digest"],a["size"]) for a in r["assets"])==sorted((a["id"],a["name"],a["digest"],a["size"]) for a in before["assets"])
+          print("PASS: DRY updater can discover code 371; existing APK, signature, manifest and normal channel unchanged.")
+          PY
