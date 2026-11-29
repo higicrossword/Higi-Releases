@@ -1,0 +1,222 @@
+package com.example.hebrewcrossword
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.PointF
+import com.google.firebase.FirebaseApp
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.database.*
+import java.io.File
+import java.io.FileOutputStream
+import java.security.MessageDigest
+import java.util.concurrent.Executors
+
+/**
+ * An image-only, admin-owned canonical record for independently imported puzzles.
+ * Reuses the existing authenticated weeklyOverrides rule, in a disjoint hashed
+ * namespace, so neither a structured puzzle nor any canonical grid needs publishing.
+ * Never writes sessions, clue text, answers, room state or canonical puzzle content.
+ */
+internal object CanonicalPrintedSource {
+    internal data class Target(val issue:String,val grid:String,val node:String)
+    private data class Photo(val revision:Long,val sha:String,val url:String)
+    private val worker=Executors.newSingleThreadExecutor()
+    private val hex=Regex("[0-9a-f]{64}")
+    private val directBirman=Regex("ISRAEL_HAYOM:(20[0-9]{6}):SHAY_BIRMAN")
+    private val oldBirman=Regex("ISRAEL_HAYOM_BIRMAN:(20[0-9]{6})(?::(?:v|src):[A-Za-z0-9_-]+)?")
+
+    fun identity(key:String):String? {
+        directBirman.matchEntire(key)?.let{return key}
+        oldBirman.matchEntire(key)?.let{return "ISRAEL_HAYOM:"+it.groupValues[1]+":SHAY_BIRMAN"}
+        return key.takeIf{it.length in 7..500 &&
+            (it.startsWith("INTEL:") || it.startsWith("HIGAYON:") || it.startsWith("ACROSS14:")) &&
+            it.substringAfter(':').isNotBlank()}
+    }
+
+    private fun digest(bytes:ByteArray):String = MessageDigest.getInstance("SHA-256")
+        .digest(bytes).joinToString(""){"%02x".format(it.toInt() and 255)}
+
+    internal fun target(key:String,grid:String):Target? {
+        val issue=identity(key)?:return null
+        if(!hex.matches(grid))return null
+        return Target(issue,grid,digest(("canonical-printed-source-v1\n"+issue+"\n"+grid).toByteArray(Charsets.UTF_8)))
+    }
+    private fun target(key:String,cw:Crossword)=target(key,AnswerChecking.signature(cw))
+    private fun prefs(context:Context)=context.applicationContext.getSharedPreferences("canonical-printed-source-v221",Context.MODE_PRIVATE)
+    private fun folder(context:Context)=File(context.filesDir,"canonical-printed-source").apply{mkdirs()}
+    private fun file(context:Context,t:Target,sha:String)=File(folder(context),t.node+"-"+sha+".png")
+
+    private fun localPhoto(context:Context,t:Target):Pair<Long,String>? {
+        val p=prefs(context).getString("photo:"+t.node,null)?.split(':')?:return null
+        if(p.size!=2 || !hex.matches(p[1]))return null
+        val rev=p[0].toLongOrNull()?.takeIf{it>0L}?:return null
+        return rev to p[1]
+    }
+    fun cachedFile(context:Context,key:String,cw:Crossword):File? {
+        val t=target(key,cw)?:return null
+        val cached=localPhoto(context,t)?:return null
+        return file(context,t,cached.second).takeIf{it.isFile && it.length() in 1L..(16L*1024*1024)}
+    }
+    /** Geometry and viewport are pixel-specific. Never erase verified clue text. */
+    fun adoptForDisplay(context:Context,key:String,cw:Crossword):Boolean {
+        val t=target(key,cw)?:return false
+        val cached=localPhoto(context,t)?:return false
+        if(cachedFile(context,key,cw)==null)return false
+        val p=prefs(context)
+        val localKey="display:"+cw.puzzleId
+        if(p.getString(localKey,null)==cached.second)return false
+        SourceClueCropStore(context).clear(cw.puzzleId)
+        SourceViewportStore(context).clear(cw.puzzleId)
+        // PrintedClueCropStore is already keyed by the actual image fingerprint.
+        // Old manual geometry remains stored but can never be applied to new pixels.
+        p.edit().putString(localKey,cached.second).commit()
+        return true
+    }
+
+    private fun authenticated(ready:(String,FirebaseDatabase)->Unit,failed:(Throwable)->Unit){
+        val app=runCatching{FirebaseApp.getInstance()}.getOrElse{failed(it);return}
+        val auth=FirebaseAuth.getInstance(app)
+        val db=FirebaseDatabase.getInstance(app,AdminAccess.DATABASE_URL)
+        auth.currentUser?.uid?.let{ready(it,db);return}
+        auth.signInAnonymously().addOnSuccessListener{result->
+            val uid=result.user?.uid
+            if(uid==null)failed(IllegalStateException("Firebase authentication unavailable"))
+            else ready(uid,db)
+        }.addOnFailureListener{failed(it)}
+    }
+    private fun reference(db:FirebaseDatabase,t:Target)=db.getReference("weeklyOverrides/"+t.node)
+    private fun decode(snapshot:DataSnapshot,t:Target):Photo? {
+        if(!snapshot.exists())return null
+        require(snapshot.child("canonicalPrintSchema").getValue(Long::class.java)==1L)
+        require(snapshot.child("canonicalPrintIssue").getValue(String::class.java)==t.issue)
+        require(snapshot.child("canonicalPrintGrid").getValue(String::class.java)==t.grid)
+        val revision=snapshot.child("canonicalPrintRevision").getValue(Long::class.java)?:error("Missing photo revision")
+        val sha=snapshot.child("canonicalPrintSha256").getValue(String::class.java).orEmpty()
+        val url=snapshot.child("imageUrl").getValue(String::class.java).orEmpty()
+        require(revision>0L && hex.matches(sha) && CanonicalSourceImageStorage.isManagedUrl(url))
+        return Photo(revision,sha,url)
+    }
+
+    /** Called on open/resume, independently of the skipped structured puzzle watch. */
+    fun sync(context:Context,key:String,cw:Crossword,done:(Result<Boolean>)->Unit) {
+        val t=target(key,cw)
+        if(t==null){done(Result.success(false));return}
+        val app=context.applicationContext
+        authenticated({_,db->
+            reference(db,t).get().addOnSuccessListener{snapshot->
+                worker.execute{
+                    val result=runCatching{
+                        val remote=decode(snapshot,t)?:return@runCatching false
+                        val prior=localPhoto(app,t)
+                        if(prior!=null && (remote.revision<prior.first ||
+                            (remote.revision==prior.first && remote.sha!=prior.second))){
+                            return@runCatching cachedFile(app,key,cw)!=null
+                        }
+                        val destination=file(app,t,remote.sha)
+                        if(!destination.isFile || destination.length() !in 1L..(16L*1024*1024) ||
+                            digest(destination.readBytes())!=remote.sha){
+                            val temp=ImageDownload.fetch(remote.url,WeeklyCrosswordsFetcher.USER_AGENT,app.cacheDir)
+                            val pending=File.createTempFile("photo-",".pending",folder(app))
+                            try {
+                                require(temp.length() in 1L..(16L*1024*1024) && digest(temp.readBytes())==remote.sha){"Canonical photo hash mismatch"}
+                                val image=ImageLoader.load(temp)
+                                image.recycle()
+                                FileOutputStream(pending).use{out->
+                                    temp.inputStream().use{it.copyTo(out)}
+                                    out.fd.sync()
+                                }
+                                check(pending.renameTo(destination)){"Canonical photo cache write failed"}
+                            }finally{temp.delete();pending.delete()}
+                        }
+                        check(prefs(app).edit().putString("photo:"+t.node,remote.revision.toString()+":"+remote.sha).commit())
+                        DebugLog.i("CANONICAL_PRINT_SOURCE","cache-confirmed revision="+remote.revision+" issue="+DebugLog.compactId(t.issue))
+                        true
+                    }
+                    result.onFailure{DebugLog.w("CANONICAL_PRINT_SOURCE","sync failed "+it.javaClass.simpleName)}
+                    done(result)
+                }
+            }.addOnFailureListener{done(Result.failure(it))}
+        },{done(Result.failure(it))})
+    }
+
+    /** Full-page validation: dimensions alone cannot prove that the clues exist.
+     * Require the identical grid, meaningful area outside it and trusted local
+     * OCR clue geometry (no AI call and no transcription changes).
+     */
+    private fun matchingGrid(bitmap:Bitmap,cw:Crossword):GridDetector.LocatedResult? =
+        GridDetector.locateMatching(bitmap,cw)?.takeIf{
+            it.result.confidence>=.56f &&
+                PrintedStructuredSource.exactGrid(cw,it.result.crossword)
+        }
+
+    fun hasOutsideGridSpace(bitmap:Bitmap,cw:Crossword):Boolean {
+        val grid=matchingGrid(bitmap,cw)?:return false
+        val b=grid.bounds
+        val fraction=(b.width*b.height)/(bitmap.width.toFloat()*bitmap.height.toFloat())
+        return fraction in 0.01f..0.85f
+    }
+    fun validateFullPage(context:Context,bitmap:Bitmap,cw:Crossword):Boolean {
+        val located=matchingGrid(bitmap,cw)?:return false
+        val b=located.bounds
+        val fraction=(b.width*b.height)/(bitmap.width.toFloat()*bitmap.height.toFloat())
+        if(fraction !in 0.01f..0.85f)return false
+        val corners=listOf(PointF(b.left,b.top),PointF(b.right,b.top),PointF(b.right,b.bottom),PointF(b.left,b.bottom))
+        val outcome=HigiLocalOcrCropEngine.locate(context,bitmap,cw,corners)
+        return outcome.trusted.size>=2
+    }
+
+    /** Explicit confirmed administrator command only, allowed in both channels.
+     * Transaction assigns a monotonic photo revision and preserves unrelated
+     * records. Storage/RTDB security rules, not UI state, authorize the writes.
+     */
+    fun publish(context:Context,key:String,cw:Crossword,bitmap:Bitmap,done:(Result<Long>)->Unit) {
+        val t=target(key,cw)
+        if(t==null){done(Result.failure(IllegalArgumentException("Invalid source identity")));return}
+        val app=context.applicationContext
+        AdminAccess(app).loadRole{role->
+            if(role==AdminAccess.Role.NONE){done(Result.failure(SecurityException("נדרשת הרשאת מנהל")));return@loadRole}
+            worker.execute{
+                CanonicalSourceImageStorage.upload(app,t.issue+"\n"+t.grid,bitmap,explicitDryAdminPublish=true){uploaded->
+                    val image=uploaded.getOrElse{done(Result.failure(it));return@upload}
+                    authenticated({uid,db->
+                        val ref=reference(db,t)
+                        ref.runTransaction(object:Transaction.Handler {
+                            override fun doTransaction(data:MutableData):Transaction.Result {
+                                val old=data.child("canonicalPrintRevision").getValue(Long::class.java)
+                                if(data.value!=null &&
+                                    (old==null || old<1L || old==Long.MAX_VALUE ||
+                                        data.child("canonicalPrintSchema").getValue(Long::class.java)!=1L ||
+                                        data.child("canonicalPrintIssue").getValue(String::class.java)!=t.issue ||
+                                        data.child("canonicalPrintGrid").getValue(String::class.java)!=t.grid)){
+                                    return Transaction.abort()
+                                }
+                                data.value=mapOf(
+                                    "canonicalPrintSchema" to 1,
+                                    "canonicalPrintIssue" to t.issue,
+                                    "canonicalPrintGrid" to t.grid,
+                                    "canonicalPrintRevision" to ((old?:0L)+1L),
+                                    "canonicalPrintSha256" to image.sha256,
+                                    "imageUrl" to image.url,
+                                    "updatedBy" to uid,
+                                    "updatedAt" to ServerValue.TIMESTAMP
+                                )
+                                return Transaction.success(data)
+                            }
+                            override fun onComplete(error:DatabaseError?,committed:Boolean,snapshot:DataSnapshot?) {
+                                val result=runCatching{
+                                    if(error!=null)throw error.toException()
+                                    check(committed && snapshot!=null){"Canonical photo transaction was not committed"}
+                                    val confirmed=decode(requireNotNull(snapshot),t)?:error("Missing committed photo")
+                                    check(confirmed.sha==image.sha256 && confirmed.url==image.url)
+                                    DebugLog.i("CANONICAL_PRINT_SOURCE","server-confirmed revision="+confirmed.revision)
+                                    confirmed.revision
+                                }
+                                done(result)
+                            }
+                        },false)
+                    },{done(Result.failure(it))})
+                }
+            }
+        }
+    }
+}
