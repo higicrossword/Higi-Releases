@@ -14,7 +14,7 @@ def edit(file,func):
     before=p.read_text(encoding="utf-8")
     after=func(before)
     if after==before: raise ValueError(f"no change: {file}")
-    p.write_text(after,encoding="utf-8")
+    p.write_text(after,encoding="utf-8",newline="\n")
     print(f"PATCHED {file}")
 def once(s,a,b):
     n=s.count(a)
@@ -82,7 +82,8 @@ def hub(s):
         section("בדיקות ופיתוח")
         sourceTestsButton=command("בדיקת מקורות תשבצים"){startActivity(Intent(this,SourceDiagnosticsActivity::class.java))}
         batchOcrButton=command("בדיקת OCR לפי סדרה · ZIP"){startActivity(Intent(this,AdminOcrSeriesBatchActivity::class.java))}
-        hafuchAiBatchButton=command("הפוך על הפוך · 20 תשבצים · תמלול AI"){
+        section("בדיקות ארכיון ייעודיות")
+        hafuchAiBatchButton=command("הפוך על הפוך · ארכיון 20 · תמלול AI"){
             startActivity(Intent(this,AdminHafuchAiBatchActivity::class.java))
         }
         section("ניהול הרשאות")
@@ -123,7 +124,7 @@ edit("UiKit.kt",lambda s:once(s,"    fun rounded(color:", """    /** Compact adm
             maxLines=Int.MAX_VALUE
             ellipsize=null
             textSize=14f
-            minHeight=dp(context,42);minimumHeight=dp(context,42)
+            minHeight=dp(context,48);minimumHeight=dp(context,48)
             gravity=android.view.Gravity.CENTER
             setPadding(dp(context,8),dp(context,5),dp(context,8),dp(context,5))
         }
@@ -134,13 +135,19 @@ def hafuch(s):
     s=once(s,"        if(!BuildConfig.HIGI_DRY_BUILD) { finish(); return }\n","")
     s=once(s,"allowed=role!=AdminAccess.Role.NONE && BuildConfig.HIGI_DRY_BUILD","allowed=role!=AdminAccess.Role.NONE")
     s=once(s,"נדרשת הרשאת מנהל בגרסת DRY","נדרשת הרשאת מנהל")
-    return s.replace("UiKit.button(","UiKit.adminButton(")
+    s=s.replace("UiKit.button(","UiKit.adminButton(")
+    s=re.sub(r"(root\.addView\((?:runButton|exportButton|retryButton|stopButton),LinearLayout\.LayoutParams\(-1,)dp\(\d+\)",r"\g<1>-2",s)
+    s=s.replace("},LinearLayout.LayoutParams(-1,dp(55)))","},LinearLayout.LayoutParams(-1,-2))")
+    return s
 edit("AdminHafuchAiBatchActivity.kt",hafuch)
 def series(s):
     s=once(s,"        if(!BuildConfig.HIGI_DRY_BUILD){finish();return}\n","")
     s=once(s,"if(!allowed || running || !BuildConfig.HIGI_DRY_BUILD)return","if(!allowed || running)return")
     s=once(s,"require(BuildConfig.HIGI_DRY_BUILD && results.isNotEmpty())","require(allowed && results.isNotEmpty())")
-    return s.replace("UiKit.button(","UiKit.adminButton(")
+    s=s.replace("UiKit.button(","UiKit.adminButton(")
+    s=s.replace("LinearLayout.LayoutParams(0,dp(52),","LinearLayout.LayoutParams(0,-2,")
+    s=s.replace("},LinearLayout.LayoutParams(-1,dp(54)))","},LinearLayout.LayoutParams(-1,-2))")
+    return s
 edit("AdminOcrSeriesBatchActivity.kt",series)
 # This local ZIP utility is reached only after verified role checks in the admin
 # activities (and by offline instrumentation tests). It performs no cloud writes.
@@ -163,11 +170,18 @@ def recrop(s):
     s=regex_once(s,r'(?ms)^        if\(!BuildConfig\.HIGI_DRY_BUILD\)\{\n            val clipboard=.*?^        \}\n',"        if(!adminReviewAuthorized)return\n")
     s=regex_once(s,r'UiKit\.button\(this,title,action=action\)\.apply\{[^\n]*\}',"UiKit.adminButton(this,title,action=action).apply{textSize=13f}")
     # Auto-size all compact button rows, but preserve the weighted image viewer and lower scroll.
-    s=re.sub(r"LinearLayout\.LayoutParams\(0,dp\((?:36|40|42|46|48)\),","LinearLayout.LayoutParams(0,ViewGroup.LayoutParams.WRAP_CONTENT,",s)
-    s=s.replace("root.addView(viewRow,LinearLayout.LayoutParams(-1,dp(40)))","root.addView(viewRow,LinearLayout.LayoutParams(-1,ViewGroup.LayoutParams.WRAP_CONTENT))")
+    s=re.sub(r"LinearLayout\.LayoutParams\(0,dp\((?:34|36|38|40|42|44|46|48)\),","LinearLayout.LayoutParams(0,ViewGroup.LayoutParams.WRAP_CONTENT,",s)
+    s=re.sub(r"(root\.addView\(viewRow,LinearLayout\.LayoutParams\(-1,)dp\(\d+\)",r"\g<1>ViewGroup.LayoutParams.WRAP_CONTENT",s)
+    s=s.replace("LinearLayout.LayoutParams(-1,dp(42)))","LinearLayout.LayoutParams(-1,ViewGroup.LayoutParams.WRAP_CONTENT))")
     s=s.replace("LinearLayout.LayoutParams(dp(110),dp(36))","LinearLayout.LayoutParams(dp(110),ViewGroup.LayoutParams.WRAP_CONTENT)")
     return s
 edit("AdminOcrRecropActivity.kt",recrop)
+# The other main admin diagnostic screen also used fixed-height text buttons.
+def source_diagnostics(s):
+    s=s.replace("UiKit.button(","UiKit.adminButton(")
+    s=once(s,"private fun buttonParams() = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,dp(46))","private fun buttonParams() = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.WRAP_CONTENT)")
+    return s
+edit("SourceDiagnosticsActivity.kt",source_diagnostics)
 # Admin review mode is explicit. The default production path is unchanged.
 def crop_pass(s):
     s=once(s,"        dekelReview:DekelReviewEvidence?=null\n    ):Result {","        dekelReview:DekelReviewEvidence?=null,\n        adminDiagnosticReview:Boolean=false\n    ):Result {")
@@ -202,7 +216,7 @@ build=root/"app/build.gradle.kts"
 s=build.read_text(encoding="utf-8")
 s=regex_once(s,r'(?m)^([ \t]*versionCode[ \t]*=[ \t]*)369[ \t]*$',r'\g<1>370')
 s=regex_once(s,r'(?m)^([ \t]*versionName[ \t]*=[ \t]*)"0\.15\.219"[ \t]*$',r'\g<1>"0.15.220"')
-build.write_text(s,encoding="utf-8")
+build.write_text(s,encoding="utf-8",newline="\n")
 subprocess.run([sys.executable,str(root/"tools/sync-release-version.py"),"--write"],check=True)
 subprocess.run([sys.executable,str(root/"tools/sync-release-version.py"),"--check"],check=True)
 
