@@ -1,0 +1,394 @@
+name: Higi 0.15.226 - Laisha normal candidate QA
+
+on:
+  push:
+    branches: ['qa/v0.15.226-laisha-normal']
+    paths: ['.github/workflows/higi-v226-laisha-normal-qa.yml', 'cloud-tools/higi-v226-laisha-production.py']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  statuses: write
+
+concurrency:
+  group: higi-v226-normal-qa
+  cancel-in-progress: false
+
+jobs:
+  build-test-candidate:
+    runs-on: windows-latest
+    timeout-minutes: 55
+    env:
+      REPO: higicrossword/Higi-Releases
+      GH_TOKEN: ${{ github.token }}
+      BASELINE_TAG: v0.15.175
+      BASELINE_ASSET: HebrewCrosswordApp_v0.15.175_SOURCE.zip
+      BASELINE_SHA256: AD14647EDF7FACD1D20309CFD2AE48CCA779288AD06488C4D80B2404D8933DD7
+      HIGI_VERSION: '0.15.226'
+      HIGI_CODE: '376'
+      V218_SHA256: 2fbfdd46680c4a092170d9146f4242bd9f7d1eac4f72122b617d84ed52c2b2af
+      V219_SHA256: 6951a422c6767bbbfd75824d68e080388b5e4d7bd03ef37436e240e4984e5ab9
+    steps:
+      - name: Report exact run link for automated diagnosis
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $url = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
+          & gh api --method POST "repos/$env:REPO/statuses/$env:GITHUB_SHA" -f state=pending -f context=higi-v226-normal-qa -f target_url="$url" -f description="Signed normal candidate build running"
+          if ($LASTEXITCODE -ne 0) { throw 'Could not publish build run link' }
+
+      - name: Checkout exact candidate branch
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Require the sealed candidate patch before downloading source
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (!(Test-Path 'Higi_v0.15.219_candidate_patch.txt' -PathType Leaf)) { throw 'Upload the sealed v219 candidate patch file to this branch' }
+          # Windows checkout may translate LF to CRLF; verify the original LF text.
+          $candidateText = [IO.File]::ReadAllText((Join-Path $env:GITHUB_WORKSPACE 'Higi_v0.15.219_candidate_patch.txt')).Replace("`r`n","`n")
+          $candidateHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($candidateText))).ToLowerInvariant()
+          Write-Host "Normalized candidate SHA256: $candidateHash"
+          if ($candidateHash -ne 'feaac0588dfa707d6e6bff35d47abce8c9e73a8e5180b93cc3b0cb0bebe0c390') { throw 'Candidate text file SHA mismatch' }
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Set up Gradle 8.11.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+
+      - name: Download pinned private baseline and latest public APK
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $src = Join-Path $env:RUNNER_TEMP 'higi-source'
+          $base = Join-Path $env:RUNNER_TEMP 'higi-baseline'
+          New-Item -ItemType Directory -Force -Path $src,$base | Out-Null
+          $release = $null
+          for ($page = 1; $page -le 20; $page++) {
+            $raw = (& gh api "repos/$env:REPO/releases?per_page=100&page=$page" | Out-String)
+            if ($LASTEXITCODE -ne 0) { throw 'Failed listing releases' }
+            $items = @(($raw | ConvertFrom-Json))
+            $matches = @($items | Where-Object { $_.tag_name -eq $env:BASELINE_TAG })
+            if ($matches.Count -gt 1) { throw 'Ambiguous baseline tag' }
+            if ($matches.Count -eq 1) { $release = $matches[0]; break }
+            if ($items.Count -lt 100) { break }
+          }
+          if ($null -eq $release -or $release.draft -ne $true) { throw 'Expected a private draft 0.15.175 source' }
+          $assets = @($release.assets | Where-Object { $_.name -eq $env:BASELINE_ASSET })
+          if ($assets.Count -ne 1) { throw 'Missing or ambiguous baseline source ZIP' }
+          $asset = $assets[0]
+          $zip = Join-Path $src $env:BASELINE_ASSET
+          & curl.exe --silent --show-error --fail --location --retry 3 `
+            --header "Authorization: Bearer $env:GH_TOKEN" `
+            --header 'Accept: application/octet-stream' `
+            --header 'X-GitHub-Api-Version: 2022-11-28' --output $zip `
+            "https://api.github.com/repos/$env:REPO/releases/assets/$($asset.id)"
+          if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $zip)) { throw 'Cannot download baseline ZIP' }
+          if ((Get-Item -LiteralPath $zip).Length -ne [long]$asset.size) { throw 'Baseline ZIP length mismatch' }
+          if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $env:BASELINE_SHA256) { throw 'Baseline SHA256 mismatch' }
+          & gh release download v0.15.223 --repo $env:REPO --pattern Higi-latest.apk --dir $base
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot download current published APK' }
+          if ((Get-FileHash -LiteralPath (Join-Path $base 'Higi-latest.apk') -Algorithm SHA256).Hash.ToLowerInvariant() -ne '6f7920c03791d0a4a9a091f71a2d20438d99d7ac944a35245579ae8035972623') { throw 'Pinned v223 APK SHA mismatch' }
+          $extract = Join-Path $env:RUNNER_TEMP 'higi-extracted'
+          Expand-Archive -LiteralPath $zip -DestinationPath $extract -Force
+          $gradleFiles = @(Get-ChildItem -Path $extract -Filter build.gradle.kts -Recurse -File | Where-Object { $_.Directory.Name -eq 'app' })
+          if ($gradleFiles.Count -ne 1) { throw 'Expected exactly one app/build.gradle.kts' }
+          $root = $gradleFiles[0].Directory.Parent.FullName
+          Add-Content -Path $env:GITHUB_ENV -Value "HIGI_ROOT=$root"
+
+      - name: Reconstruct exact v218 and apply v219 candidate patch
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $base = Join-Path $env:GITHUB_WORKSPACE 'cloud-patches/v0.15.218-from-v0.15.175.patch.xz.b64'
+          $candidate = Join-Path $env:GITHUB_WORKSPACE 'Higi_v0.15.219_candidate_patch.txt'
+          $p218 = Join-Path $env:RUNNER_TEMP 'v218.patch'
+          $p219 = Join-Path $env:RUNNER_TEMP 'v219.patch'
+          foreach ($pair in @(@($base,$p218,$env:V218_SHA256),@($candidate,$p219,$env:V219_SHA256))) {
+            & python -c 'import base64,hashlib,lzma,pathlib,sys; raw=lzma.decompress(base64.b64decode("".join(pathlib.Path(sys.argv[1]).read_text().split()),validate=True)); assert hashlib.sha256(raw).hexdigest()==sys.argv[3]; pathlib.Path(sys.argv[2]).write_bytes(raw)' $pair[0] $pair[1] $pair[2]
+            if ($LASTEXITCODE -ne 0) { throw 'Source patch SHA validation failed' }
+            & git -C "$env:HIGI_ROOT" apply --check $pair[1]
+            if ($LASTEXITCODE -ne 0) { throw 'Source patch check failed' }
+            & git -C "$env:HIGI_ROOT" apply $pair[1]
+            if ($LASTEXITCODE -ne 0) { throw 'Source patch application failed' }
+          }
+          Set-Location -LiteralPath $env:HIGI_ROOT
+          & python tools/sync-release-version.py --check
+          if ($LASTEXITCODE -ne 0) { throw 'Version metadata inconsistent' }
+
+      - name: Apply scoped admin changes and verify source invariants
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & python (Join-Path $env:GITHUB_WORKSPACE 'higi-v220-admin-tools.py') "$env:HIGI_ROOT"
+          if ($LASTEXITCODE -ne 0) { throw 'Admin tools source patch failed' }
+
+      - name: Apply image-only canonical source changes
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & python (Join-Path $env:GITHUB_WORKSPACE 'cloud-tools/higi-v221-apply.py') "$env:HIGI_ROOT"
+          if ($LASTEXITCODE -ne 0) { throw 'v221 source overlay failed' }
+
+      - name: Bump only release metadata from verified v221 source
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Set-Location -LiteralPath $env:HIGI_ROOT
+          & python -c 'from pathlib import Path; import re; p=Path("app/build.gradle.kts"); s=p.read_text(encoding="utf-8"); s,n=re.subn(r"(?m)^([ \t]*versionCode[ \t]*=[ \t]*)371[ \t]*$",r"\g<1>372",s); assert n==1; s,n=re.subn(r"(?m)^([ \t]*versionName[ \t]*=[ \t]*)"+chr(34)+r"0\.15\.221"+chr(34)+r"[ \t]*$",r"\g<1>"+chr(34)+"0.15.222"+chr(34),s); assert n==1; p.write_text(s,encoding="utf-8",newline="\n")'
+          if ($LASTEXITCODE -ne 0) { throw 'Version bump failed' }
+          & python tools/sync-release-version.py --write
+          if ($LASTEXITCODE -ne 0) { throw 'Metadata sync failed' }
+          & python tools/sync-release-version.py --check
+          if ($LASTEXITCODE -ne 0) { throw 'Metadata check failed' }
+
+      - name: Apply sealed v223 Dekel overlay and verify metadata
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $bundle = Join-Path $env:RUNNER_TEMP 'higi-v223-overlay'
+          New-Item -ItemType Directory -Force -Path $bundle | Out-Null
+          $encoded = Join-Path $env:GITHUB_WORKSPACE 'Higi_v0.15.223_overlay.txt'
+          & python -c 'import base64,hashlib,io,pathlib,sys,zipfile; raw=base64.b64decode("".join(pathlib.Path(sys.argv[1]).read_text().split()),validate=True); assert hashlib.sha256(raw).hexdigest()=="f3ceecdbf93f3a6b80824e1b18390e6b15e3138a441273866b8044de35b35afa"; z=zipfile.ZipFile(io.BytesIO(raw)); assert set(z.namelist())=={"overlay.py","DekelColumnSegmentationV223.kt","DekelProductionColumnsV223.kt","DekelColumnSegmentationV223Test.kt","runForSource.txt"}; z.extractall(sys.argv[2])' $encoded $bundle
+          if ($LASTEXITCODE -ne 0) { throw 'Sealed overlay integrity validation failed' }
+          & python (Join-Path $bundle 'overlay.py') "$env:HIGI_ROOT"
+          if ($LASTEXITCODE -ne 0) { throw 'Scoped Dekel overlay failed' }
+          Set-Location -LiteralPath $env:HIGI_ROOT
+          & python tools/sync-release-version.py --write
+          if ($LASTEXITCODE -ne 0) { throw 'Metadata sync failed' }
+          & python tools/sync-release-version.py --check
+          if ($LASTEXITCODE -ne 0) { throw 'Metadata check failed' }
+
+      - name: Apply sealed v224 display-only overlay
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $bundle = Join-Path $env:RUNNER_TEMP 'higi-v224-overlay'
+          New-Item -ItemType Directory -Force -Path $bundle | Out-Null
+          $encoded = Join-Path $env:GITHUB_WORKSPACE 'Higi_v0.15.224_display_overlay.txt'
+          & python -c 'import base64,hashlib,io,pathlib,sys,zipfile; raw=base64.b64decode("".join(pathlib.Path(sys.argv[1]).read_text().split()),validate=True); assert hashlib.sha256(raw).hexdigest()=="6438bc4b2ebe0bd45e1d88bb6e968bd63c3fb54f9f389d68971e3f8d150facb6"; z=zipfile.ZipFile(io.BytesIO(raw)); assert set(z.namelist())=={"overlay224.py","DekelPhysicalSegmentsV224Test.kt","DekelDisplayAndroidV224Test.kt"}; assert z.testzip() is None; z.extractall(sys.argv[2])' $encoded $bundle
+          if ($LASTEXITCODE -ne 0) { throw 'v224 overlay digest or contents mismatch' }
+          & python (Join-Path $bundle 'overlay224.py') "$env:HIGI_ROOT"
+          if ($LASTEXITCODE -ne 0) { throw 'Display-only overlay failed' }
+          Set-Location -LiteralPath $env:HIGI_ROOT
+          & python tools/sync-release-version.py --write
+          if ($LASTEXITCODE -ne 0) { throw 'Metadata sync failed' }
+          & python tools/sync-release-version.py --check
+          if ($LASTEXITCODE -ne 0) { throw 'Metadata check failed' }
+
+      - name: Apply exact Laisha DRY review adapter
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & python (Join-Path $env:GITHUB_WORKSPACE 'cloud-tools/higi-v225-laisha-review.py') "$env:HIGI_ROOT"
+          if ($LASTEXITCODE -ne 0) { throw 'v225 Laisha integration failed' }
+          Set-Location -LiteralPath $env:HIGI_ROOT
+          & python tools/sync-release-version.py --write
+          if ($LASTEXITCODE -ne 0) { throw 'Metadata sync failed' }
+          & python tools/sync-release-version.py --check
+          if ($LASTEXITCODE -ne 0) { throw 'Metadata check failed' }
+
+      - name: Integrate normal Laisha path and fallback tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & python (Join-Path $env:GITHUB_WORKSPACE 'cloud-tools/higi-v226-laisha-production.py') "$env:HIGI_ROOT"
+          if ($LASTEXITCODE -ne 0) { throw 'v226 Laisha integration failed' }
+          Set-Location -LiteralPath $env:HIGI_ROOT
+          & python tools/sync-release-version.py --write
+          if ($LASTEXITCODE -ne 0) { throw 'Metadata sync failed' }
+          & python tools/sync-release-version.py --check
+          if ($LASTEXITCODE -ne 0) { throw 'Metadata check failed' }
+
+      - name: Restore original app signing key
+        shell: pwsh
+        env:
+          HIGI_DEBUG_KEYSTORE_B64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_B64 }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ([string]::IsNullOrWhiteSpace($env:HIGI_DEBUG_KEYSTORE_B64)) { throw 'Original signing key secret is unavailable' }
+          $dir = Join-Path $env:USERPROFILE '.android'
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          [IO.File]::WriteAllBytes((Join-Path $dir 'debug.keystore'),[Convert]::FromBase64String($env:HIGI_DEBUG_KEYSTORE_B64))
+          if ((Get-Item (Join-Path $dir 'debug.keystore')).Length -lt 512) { throw 'Signing key is unexpectedly short' }
+
+      - name: Verify normal-channel compilation and tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Set-Location -LiteralPath $env:HIGI_ROOT
+          & gradle --no-daemon -PhigiDryBuild=false clean testDebugUnitTest assembleDebug assembleDebugAndroidTest
+          if ($LASTEXITCODE -ne 0) { throw 'normal-channel build or tests failed' }
+          $config = Join-Path $env:HIGI_ROOT 'app/build/generated/source/buildConfig/debug/com/example/hebrewcrossword/BuildConfig.java'
+          if (!(Test-Path $config) -or (Get-Content -Raw $config) -notmatch 'HIGI_DRY_BUILD\s*=\s*false') { throw 'Not a normal-channel candidate' }
+
+          $apk = Join-Path $env:HIGI_ROOT 'app/build/outputs/apk/debug/app-debug.apk'
+          if (!(Test-Path $apk)) { throw 'APK missing' }
+          Add-Content -Path $env:GITHUB_ENV -Value "HIGI_BUILT_APK=$apk"
+
+      - name: Verify version, package and original signing certificate
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $sdk = $env:ANDROID_HOME
+          if (!$sdk) { $sdk = $env:ANDROID_SDK_ROOT }
+          if (!$sdk) { throw 'Android SDK unavailable' }
+          $tools = Join-Path $sdk 'build-tools'
+          $aapt = @(Get-ChildItem $tools -Filter aapt.exe -Recurse -File | Sort-Object FullName -Descending | Select-Object -First 1)
+          $signer = @(Get-ChildItem $tools -Filter apksigner.bat -Recurse -File | Sort-Object FullName -Descending | Select-Object -First 1)
+          if (!$aapt -or !$signer) { throw 'Android packaging tools unavailable' }
+          $apk = $env:HIGI_BUILT_APK
+          $line = (& ($aapt[0].FullName) dump badging $apk | Select-String '^package:').ToString()
+          $expected = "name='com.example.hebrewcrossword' versionCode='$($env:HIGI_CODE)' versionName='$($env:HIGI_VERSION)'"
+          if (!$line.Contains($expected)) { throw "Wrong APK package/version: $line" }
+          $baseline = Join-Path $env:RUNNER_TEMP 'higi-baseline/Higi-latest.apk'
+          $oldCert = (& ($signer[0].FullName) verify --print-certs $baseline 2>&1 | Out-String)
+          if ($LASTEXITCODE -ne 0) { throw 'Baseline APK signature is invalid' }
+          $newCert = (& ($signer[0].FullName) verify --print-certs $apk 2>&1 | Out-String)
+          if ($LASTEXITCODE -ne 0) { throw 'New APK signature is invalid' }
+          $re = '(?i)certificate\s+SHA-?256\s+digest\s*:\s*([0-9a-f:]+)'
+          $old = ([regex]::Match($oldCert,$re).Groups[1].Value -replace '[^0-9A-Fa-f]','').ToLowerInvariant()
+          $new = ([regex]::Match($newCert,$re).Groups[1].Value -replace '[^0-9A-Fa-f]','').ToLowerInvariant()
+          if ($old -ne '3d3045b10214de7fdc3f08c254a3475d95fa2294cd8fcfa5afcb768f46735599' -or $new -ne $old) { throw 'Signing certificate mismatch: cannot upgrade installed Higi' }
+          Add-Content -Path $env:GITHUB_ENV -Value "HIGI_VERIFIED_SIGNER=$new"
+          Write-Host 'Validated signed normal candidate APK with the installed app certificate.'
+
+      - name: Stage signed app and instrumentation APK for emulator only
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = Join-Path $env:RUNNER_TEMP 'higi-v226-test-pair'
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          Copy-Item -LiteralPath $env:HIGI_BUILT_APK -Destination (Join-Path $dir 'app.apk')
+          $test = Join-Path $env:HIGI_ROOT 'app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk'
+          if (!(Test-Path -LiteralPath $test -PathType Leaf)) { throw 'Instrumentation APK missing' }
+          Copy-Item -LiteralPath $test -Destination (Join-Path $dir 'test.apk')
+          $sum = foreach ($name in @('app.apk','test.apk')) {
+            "$((Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $dir $name)).Hash.ToLowerInvariant())  $name"
+          }
+          [IO.File]::WriteAllText((Join-Path $dir 'SHA256SUMS.txt'),(($sum -join "`n")+"`n"),[Text.UTF8Encoding]::new($false))
+          Add-Content -Path $env:GITHUB_ENV -Value "HIGI_QA_PAIR=$dir"
+
+      - name: Upload exact signed QA pair
+        uses: actions/upload-artifact@v4
+        with:
+          name: Higi-0.15.226-Android-QA
+          path: ${{ env.HIGI_QA_PAIR }}
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload JVM test reports
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: Higi-0.15.226-JVM-tests
+          path: ${{ env.HIGI_ROOT }}/app/build/test-results/testDebugUnitTest/
+          if-no-files-found: warn
+          retention-days: 7
+
+  android-display-regression:
+    needs: build-test-candidate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    permissions:
+      contents: read
+      statuses: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: higicrossword/Higi-Releases
+    steps:
+      - name: Download APK pair from this exact run
+        uses: actions/download-artifact@v4
+        with:
+          name: Higi-0.15.226-Android-QA
+          path: qa-apks
+
+      - name: Verify APK pair
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd qa-apks
+          sha256sum -c SHA256SUMS.txt
+          test -s app.apk && test -s test.apk
+
+      - name: Diagnose KVM and select a supported acceleration mode
+        id: accel
+        shell: bash
+        run: |
+          set -euo pipefail
+          uname -a
+          grep PRETTY_NAME /etc/os-release
+          lscpu | grep -E 'Architecture|Virtualization|Hypervisor|CPU\(s\)' || true
+          if [ ! -c /dev/kvm ]; then
+            sudo modprobe kvm || true
+            if grep -q -w vmx /proc/cpuinfo; then sudo modprobe kvm_intel || true; fi
+            if grep -q -w svm /proc/cpuinfo; then sudo modprobe kvm_amd || true; fi
+          fi
+          if [ -c /dev/kvm ]; then
+            sudo chmod 0666 /dev/kvm
+            ls -l /dev/kvm
+          fi
+          if [ -c /dev/kvm ] && [ -r /dev/kvm ] && [ -w /dev/kvm ] && python3 -c 'import os,fcntl; fd=os.open("/dev/kvm",os.O_RDWR); assert fcntl.ioctl(fd,0xae00,0)==12; os.close(fd)'; then
+            echo "software=false" >> "$GITHUB_OUTPUT"
+            echo "boot_timeout=600" >> "$GITHUB_OUTPUT"
+            echo "KVM device is accessible."
+          else
+            echo "::warning::KVM unavailable; run actual instrumentation using software CPU emulation instead."
+            echo "software=true" >> "$GITHUB_OUTPUT"
+            echo "boot_timeout=1800" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Verify persisted segments and rendered pixels on Android
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          ram-size: 2048M
+          disable-linux-hw-accel: ${{ steps.accel.outputs.software }}
+          emulator-options: -no-snapshot -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -camera-front none
+          disable-animations: true
+          emulator-boot-timeout: ${{ steps.accel.outputs.boot_timeout }}
+          script: |
+            adb shell svc wifi disable
+            adb shell svc data disable
+            adb shell cmd connectivity airplane-mode enable
+            adb install -t qa-apks/app.apk
+            adb install -t qa-apks/test.apk
+            adb shell pm clear com.example.hebrewcrossword
+            bash -c 'set -euo pipefail; adb shell am instrument -w -r -e class com.example.hebrewcrossword.DekelDisplayAndroidV224Test com.example.hebrewcrossword.test/androidx.test.runner.AndroidJUnitRunner | tee android-display-test.txt; grep -F "OK (1 test)" android-display-test.txt; ! grep -E "FAILURES!!!|INSTRUMENTATION_FAILED|INSTRUMENTATION_ABORTED|Process crashed" android-display-test.txt'
+            bash -c 'set -euo pipefail; adb shell am instrument -w -r -e class com.example.hebrewcrossword.LaishaGridFallbackAndroidV226Test com.example.hebrewcrossword.test/androidx.test.runner.AndroidJUnitRunner | tee laisha-grid-fallback-test.txt; grep -F "OK (1 test)" laisha-grid-fallback-test.txt; ! grep -E "FAILURES!!!|INSTRUMENTATION_FAILED|INSTRUMENTATION_ABORTED|Process crashed" laisha-grid-fallback-test.txt'
+
+      - name: Preserve Android test evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: Higi-0.15.226-Android-display-test
+          path: |
+            android-display-test.txt
+            laisha-grid-fallback-test.txt
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Report final QA status
+        if: ${{ always() }}
+        env:
+          QA_JOB_STATUS: ${{ job.status }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$QA_JOB_STATUS" in success) state=success ;; failure) state=failure ;; *) state=error ;; esac
+          gh api --method POST "repos/$REPO/statuses/$GITHUB_SHA" -f state="$state" -f context=higi-v226-normal-qa -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" -f description="Android display QA $QA_JOB_STATUS"
