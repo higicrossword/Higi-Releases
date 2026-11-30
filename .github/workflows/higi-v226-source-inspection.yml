@@ -190,6 +190,11 @@ jobs:
           & python tools/sync-release-version.py --check
           if ($LASTEXITCODE -ne 0) { throw 'Metadata check failed' }
 
+      - name: Apply exact v226 production overlay
+        shell: pwsh
+        run: |
+          & python (Join-Path $env:GITHUB_WORKSPACE 'cloud-tools/higi-v226-laisha-production.py') "$env:HIGI_ROOT"
+          if ($LASTEXITCODE -ne 0) { throw 'v226 overlay failed' }
       - name: Inspect exact production grid and crop paths
         shell: pwsh
         run: |
@@ -216,9 +221,12 @@ jobs:
                       else: ranges.update(range(max(0,i-9),min(len(lines),i+13)))
                   for i in sorted(ranges): print(f'{i+1}: {lines[i]}')
               print('END '+name)
-          show('MainActivity.kt',[r'val referenceLocated=',r'val referenceRefined=',r'val referenceDecision=',r'val normalLocated=',r'val located=\(dekelProof',r'val refined=',r'val decision=',r'val selectedLocated=',r'val result=LocalOcrCropPass'])
-          show('AdminLibraryRedecodeRunner.kt',[r'GridDetector\.locate',r'val dekelProof=',r'val dekelProven=',r'val decision=',r'LocalOcrCropPass\.runForSource',r'val exactDekel=',r'val cropStore=',r'val sourceKey=',r'val issue='])
-          show('AdminOcrSeriesBatchActivity.kt',[r'LocalOcrCropPass\.',r'GridDetector\.locate'])
+          show('MainActivity.kt',[r'val oldTrusted=',r'putAll\(oldTrusted\)',r'val protected=cached.approvedClueKeys',r'val current=',r'val approved=',r'replaceDekelAutomatic',r'fun .*Clue.*(Crop|Geometry)',r'fun .*CanonicalGeometry'])
+          show('AdminLibraryRedecodeRunner.kt',[r'val exactLaisha=',r'val safeGeometry=',r'approvedClueKeys',r'cropStore',r'putAll'])
+          for p in kt.glob('*.kt'):
+              if p.name in ['MainActivity.kt','AdminLibraryRedecodeRunner.kt']: continue
+              if re.search(r'ClueEditor|ClueCrop|CanonicalPuzzle|ClueRegion',p.name):
+                  show(p.name,[r'fun .*([Cc]rop|[Gg]eometry|[Rr]egion)',r'approvedClueKeys',r'trustedClueRegionLines'])
           '@ | Set-Content -Encoding utf8 (Join-Path $env:RUNNER_TEMP 'inspect.py')
           & python (Join-Path $env:RUNNER_TEMP 'inspect.py')
           if ($LASTEXITCODE -ne 0) { throw 'Source inspection failed' }
