@@ -56,6 +56,9 @@ def adapter(s):
 
     fun run(source:Bitmap,crossword:Crossword,points:List<PointF>,key:String,reviewOnly:Boolean=true):LocalOcrCropPass.Result? {
         if(!matchesKey(key))return null''')
+    s=once(s,'        val grid=saved?.takeIf{LaishaPrintedCropsV225.verifyMask(gray,w,h,it)}', '''        if(!reviewOnly && (saved==null || !LaishaPrintedCropsV225.verifyMask(gray,w,h,saved)))
+            return rejected("Laisha v226: imported grid bounds not physically proved")
+        val grid=saved?.takeIf{LaishaPrintedCropsV225.verifyMask(gray,w,h,it)}''')
     s=once(s,'            // UNVERIFIED is deliberate. The DRY preview cannot be published.\n            preview[k]=ClueGeometry(union=union,lines=parts,evidence=ClueGeometryEvidence.UNVERIFIED)', '''            val geometry=ClueGeometry(union=union,lines=parts,evidence=
                 if(reviewOnly)ClueGeometryEvidence.UNVERIFIED else ClueGeometryEvidence.LOCAL_OCR_ANCHORED)
             if(!reviewOnly && (!ClueRegionValidation.validateGeometryNormalized(geometry,source.width,source.height,points).usable ||
