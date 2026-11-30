@@ -1,0 +1,119 @@
+name: Higi 0.15.224 - retry offline Android display regression
+
+on:
+  push:
+    branches: ['qa/v0.15.224-dekel-display']
+    paths: ['.github/workflows/higi-v224-dekel-display-qa-retry.yml']
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: read
+  statuses: write
+
+concurrency:
+  group: higi-v224-emulator-retry
+  cancel-in-progress: false
+
+jobs:
+  android-display-regression:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: higicrossword/Higi-Releases
+      BUILD_RUN: '46367405832'
+      BUILD_SHA: 'bb4014e26173eb2bb1e0201a13105586f8a04de7'
+      ARTIFACT_ID: '15352484664'
+      ARTIFACT_SHA: '0ec45b03dc67acb3486297752c4c32740155b13df9c9cf52f8805cd04da2584f'
+    steps:
+      - name: Report QA retry pending
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api --method POST "repos/$REPO/statuses/$GITHUB_SHA" -f state=pending -f context=higi-v224-display-qa -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" -f description="Offline Android display QA retry"
+
+      - name: Download and verify the exact previously signed QA pair
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api "repos/$REPO/actions/runs/$BUILD_RUN" | jq -e --arg sha "$BUILD_SHA" '.head_sha == $sha and .head_branch == "qa/v0.15.224-dekel-display" and .status == "completed"'
+          gh api "repos/$REPO/actions/runs/$BUILD_RUN/jobs?per_page=100" | jq -e '[.jobs[] | select(.name == "build-test-candidate" and .conclusion == "success")] | length == 1'
+          gh api "repos/$REPO/actions/artifacts/$ARTIFACT_ID" | jq -e --arg digest "sha256:$ARTIFACT_SHA" --argjson run "$BUILD_RUN" '.name == "Higi-0.15.224-Android-QA" and .digest == $digest and .expired == false and .workflow_run.id == $run'
+          curl --fail --silent --show-error --location --retry 3 --header "Authorization: Bearer $GH_TOKEN" --header 'Accept: application/vnd.github+json' --output "$RUNNER_TEMP/qa.zip" "https://api.github.com/repos/$REPO/actions/artifacts/$ARTIFACT_ID/zip"
+          printf '%s  %s\n' "$ARTIFACT_SHA" "$RUNNER_TEMP/qa.zip" | sha256sum -c -
+          python3 - "$RUNNER_TEMP/qa.zip" <<'PY'
+          import sys,zipfile
+          with zipfile.ZipFile(sys.argv[1]) as z:
+              assert set(z.namelist()) == {"app.apk","test.apk","SHA256SUMS.txt"}, z.namelist()
+              assert z.testzip() is None
+              z.extractall("qa-apks")
+          PY
+          (cd qa-apks && sha256sum -c SHA256SUMS.txt)
+          test -s qa-apks/app.apk && test -s qa-apks/test.apk
+
+      - name: Diagnose KVM and select a supported acceleration mode
+        id: accel
+        shell: bash
+        run: |
+          set -euo pipefail
+          uname -a
+          grep PRETTY_NAME /etc/os-release
+          lscpu | grep -E 'Architecture|Virtualization|Hypervisor|CPU\(s\)' || true
+          if [ ! -c /dev/kvm ]; then
+            sudo modprobe kvm || true
+            if grep -q -w vmx /proc/cpuinfo; then sudo modprobe kvm_intel || true; fi
+            if grep -q -w svm /proc/cpuinfo; then sudo modprobe kvm_amd || true; fi
+          fi
+          if [ -c /dev/kvm ]; then
+            sudo chmod 0666 /dev/kvm
+            ls -l /dev/kvm
+          fi
+          if [ -c /dev/kvm ] && [ -r /dev/kvm ] && [ -w /dev/kvm ] && python3 -c 'import os,fcntl; fd=os.open("/dev/kvm",os.O_RDWR); assert fcntl.ioctl(fd,0xae00,0)==12; os.close(fd)'; then
+            echo "software=false" >> "$GITHUB_OUTPUT"
+            echo "boot_timeout=600" >> "$GITHUB_OUTPUT"
+            echo "KVM device is accessible."
+          else
+            echo "::warning::KVM unavailable; run actual instrumentation using software CPU emulation instead."
+            echo "software=true" >> "$GITHUB_OUTPUT"
+            echo "boot_timeout=1800" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Verify persisted segments and rendered pixels on Android
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          ram-size: 2048M
+          disable-linux-hw-accel: ${{ steps.accel.outputs.software }}
+          emulator-options: -no-snapshot -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -camera-front none
+          disable-animations: true
+          emulator-boot-timeout: ${{ steps.accel.outputs.boot_timeout }}
+          script: |
+            adb shell svc wifi disable
+            adb shell svc data disable
+            adb shell cmd connectivity airplane-mode enable
+            adb install -t qa-apks/app.apk
+            adb install -t qa-apks/test.apk
+            adb shell pm clear com.example.hebrewcrossword
+            bash -c 'set -euo pipefail; adb shell am instrument -w -r -e class com.example.hebrewcrossword.DekelDisplayAndroidV224Test com.example.hebrewcrossword.test/androidx.test.runner.AndroidJUnitRunner | tee android-display-test.txt; grep -F "OK (1 test)" android-display-test.txt; ! grep -E "FAILURES!!!|INSTRUMENTATION_FAILED|INSTRUMENTATION_ABORTED|Process crashed" android-display-test.txt'
+
+      - name: Preserve instrumentation evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: Higi-0.15.224-Android-display-retry-evidence
+          path: android-display-test.txt
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Report exact final QA result
+        if: ${{ always() }}
+        env:
+          QA_JOB_STATUS: ${{ job.status }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$QA_JOB_STATUS" in success) state=success ;; failure) state=failure ;; *) state=error ;; esac
+          gh api --method POST "repos/$REPO/statuses/$GITHUB_SHA" -f state="$state" -f context=higi-v224-display-qa -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" -f description="Offline Android display QA $QA_JOB_STATUS"
