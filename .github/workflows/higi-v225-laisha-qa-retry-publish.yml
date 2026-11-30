@@ -1,0 +1,244 @@
+name: Higi 0.15.225 - retry offline Android regression and publish DRY
+
+on:
+  push:
+    branches: ['qa/v0.15.225-laisha-review']
+    paths: ['.github/workflows/higi-v225-laisha-qa-retry-publish.yml']
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: read
+  statuses: write
+
+concurrency:
+  group: higi-v225-emulator-retry-publish
+  cancel-in-progress: false
+
+jobs:
+  android-display-regression:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: higicrossword/Higi-Releases
+      BUILD_RUN: '46443564388'
+      BUILD_SHA: '4412d266bb99035bee8581efbc9f78a38db2d526'
+      ARTIFACT_ID: '15391641099'
+      ARTIFACT_SHA: 'c9b7678b96e686a77f0595c4928049d3ad5e871ceb44856fd9e37279bc92b5fe'
+    steps:
+      - name: Report QA retry pending
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api --method POST "repos/$REPO/statuses/$GITHUB_SHA" -f state=pending -f context=higi-v225-laisha-retry -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" -f description="Offline Android display QA retry"
+
+      - name: Download and verify the exact previously signed QA pair
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api "repos/$REPO/actions/runs/$BUILD_RUN" | jq -e --arg sha "$BUILD_SHA" '.head_sha == $sha and .head_branch == "qa/v0.15.225-laisha-review" and .status == "completed"'
+          gh api "repos/$REPO/actions/runs/$BUILD_RUN/jobs?per_page=100" | jq -e '[.jobs[] | select(.name == "build-test-candidate" and .conclusion == "success")] | length == 1'
+          gh api "repos/$REPO/actions/artifacts/$ARTIFACT_ID" | jq -e --arg digest "sha256:$ARTIFACT_SHA" --argjson run "$BUILD_RUN" '.name == "Higi-0.15.225-Android-QA" and .digest == $digest and .expired == false and .workflow_run.id == $run'
+          curl --fail --silent --show-error --location --retry 3 --header "Authorization: Bearer $GH_TOKEN" --header 'Accept: application/vnd.github+json' --output "$RUNNER_TEMP/qa.zip" "https://api.github.com/repos/$REPO/actions/artifacts/$ARTIFACT_ID/zip"
+          printf '%s  %s\n' "$ARTIFACT_SHA" "$RUNNER_TEMP/qa.zip" | sha256sum -c -
+          python3 - "$RUNNER_TEMP/qa.zip" <<'PY'
+          import sys,zipfile
+          with zipfile.ZipFile(sys.argv[1]) as z:
+              assert set(z.namelist()) == {"app.apk","test.apk","SHA256SUMS.txt"}, z.namelist()
+              assert z.testzip() is None
+              z.extractall("qa-apks")
+          PY
+          (cd qa-apks && sha256sum -c SHA256SUMS.txt)
+          test -s qa-apks/app.apk && test -s qa-apks/test.apk
+
+      - name: Diagnose KVM and select a supported acceleration mode
+        id: accel
+        shell: bash
+        run: |
+          set -euo pipefail
+          uname -a
+          grep PRETTY_NAME /etc/os-release
+          lscpu | grep -E 'Architecture|Virtualization|Hypervisor|CPU\(s\)' || true
+          if [ ! -c /dev/kvm ]; then
+            sudo modprobe kvm || true
+            if grep -q -w vmx /proc/cpuinfo; then sudo modprobe kvm_intel || true; fi
+            if grep -q -w svm /proc/cpuinfo; then sudo modprobe kvm_amd || true; fi
+          fi
+          if [ -c /dev/kvm ]; then
+            sudo chmod 0666 /dev/kvm
+            ls -l /dev/kvm
+          fi
+          if [ -c /dev/kvm ] && [ -r /dev/kvm ] && [ -w /dev/kvm ] && python3 -c 'import os,fcntl; fd=os.open("/dev/kvm",os.O_RDWR); assert fcntl.ioctl(fd,0xae00,0)==12; os.close(fd)'; then
+            echo "software=false" >> "$GITHUB_OUTPUT"
+            echo "boot_timeout=600" >> "$GITHUB_OUTPUT"
+            echo "KVM device is accessible."
+          else
+            echo "::warning::KVM unavailable; run actual instrumentation using software CPU emulation instead."
+            echo "software=true" >> "$GITHUB_OUTPUT"
+            echo "boot_timeout=1800" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Verify persisted segments and rendered pixels on Android
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          ram-size: 2048M
+          disable-linux-hw-accel: ${{ steps.accel.outputs.software }}
+          emulator-options: -no-snapshot -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -camera-front none
+          disable-animations: true
+          emulator-boot-timeout: ${{ steps.accel.outputs.boot_timeout }}
+          script: |
+            adb shell svc wifi disable
+            adb shell svc data disable
+            adb shell cmd connectivity airplane-mode enable
+            adb install -t qa-apks/app.apk
+            adb install -t qa-apks/test.apk
+            adb shell pm clear com.example.hebrewcrossword
+            bash -c 'set -euo pipefail; adb shell am instrument -w -r -e class com.example.hebrewcrossword.DekelDisplayAndroidV224Test com.example.hebrewcrossword.test/androidx.test.runner.AndroidJUnitRunner | tee android-display-test.txt; grep -F "OK (1 test)" android-display-test.txt; ! grep -E "FAILURES!!!|INSTRUMENTATION_FAILED|INSTRUMENTATION_ABORTED|Process crashed" android-display-test.txt'
+
+      - name: Preserve instrumentation evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: Higi-0.15.225-Android-display-retry-evidence
+          path: android-display-test.txt
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Report exact final QA result
+        if: ${{ always() }}
+        env:
+          QA_JOB_STATUS: ${{ job.status }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$QA_JOB_STATUS" in success) state=success ;; failure) state=failure ;; *) state=error ;; esac
+          gh api --method POST "repos/$REPO/statuses/$GITHUB_SHA" -f state="$state" -f context=higi-v225-laisha-retry -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" -f description="Offline Android display QA $QA_JOB_STATUS"
+
+  publish-dry:
+    needs: android-display-regression
+    permissions:
+      contents: write
+      actions: read
+      statuses: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: higicrossword/Higi-Releases
+      BUILD_RUN: '46443564388'
+      BUILD_SHA: 4412d266bb99035bee8581efbc9f78a38db2d526
+      ARTIFACT_ID: '15391641099'
+      ZIP_SHA: c9b7678b96e686a77f0595c4928049d3ad5e871ceb44856fd9e37279bc92b5fe
+      SIGNER_SHA: 3d3045b10214de7fdc3f08c254a3475d95fa2294cd8fcfa5afcb768f46735599
+      VERSION: '0.15.225'
+      CODE: '375'
+      TAG: v0.15.225-DRY
+    steps:
+      - name: Report run link
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api --method POST "repos/$REPO/statuses/$GITHUB_SHA" -f state=pending -f context=higi-v225-dry-publish -f target_url="$GITHUB_SERVER_URL/$REPO/actions/runs/$GITHUB_RUN_ID" -f description="Verifying DRY distribution"
+      - name: Verify successful pinned QA and prepare distribution
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/higi-dry"
+          mkdir -p "$work/out"
+          gh api "repos/$REPO/actions/runs/$BUILD_RUN" > "$work/build.json"
+          jq -e --arg sha "$BUILD_SHA" '.head_sha == $sha and .head_branch == "qa/v0.15.225-laisha-review" and .status == "completed"' "$work/build.json"
+          gh api "repos/$REPO/actions/runs/$BUILD_RUN/jobs?per_page=100" | jq -e '[.jobs[] | select(.name == "build-test-candidate" and .conclusion == "success")] | length == 1'
+          gh api "repos/$REPO/actions/artifacts/$ARTIFACT_ID" > "$work/artifact.json"
+          jq -e --arg digest "sha256:$ZIP_SHA" --argjson run "$BUILD_RUN" '.name == "Higi-0.15.225-Android-QA" and .expired == false and .digest == $digest and .workflow_run.id == $run' "$work/artifact.json"
+          gh api "repos/$REPO/releases/latest" > "$work/normal.json"
+          jq -e '.draft == false and .prerelease == false and .tag_name == "v0.15.224"' "$work/normal.json"
+          gh api --paginate "repos/$REPO/releases?per_page=100" --jq '.[].tag_name' > "$work/tags"
+          if grep -Fxq "$TAG" "$work/tags"; then echo "Refusing to overwrite existing release"; exit 1; fi
+          gh api "repos/$REPO/git/matching-refs/tags/$TAG" --jq '.[].ref' > "$work/refs"
+          if grep -Fxq "refs/tags/$TAG" "$work/refs"; then echo "Refusing to overwrite existing tag"; exit 1; fi
+          curl --fail --silent --show-error --location --retry 3 --header "Authorization: Bearer $GH_TOKEN" --header 'Accept: application/vnd.github+json' --output "$work/artifact.zip" "https://api.github.com/repos/$REPO/actions/artifacts/$ARTIFACT_ID/zip"
+          printf '%s  %s\n' "$ZIP_SHA" "$work/artifact.zip" | sha256sum -c -
+          python3 - "$work" <<'PY'
+          import hashlib, pathlib, sys, zipfile
+          p=pathlib.Path(sys.argv[1])
+          with zipfile.ZipFile(p/'artifact.zip') as z:
+              assert set(z.namelist())=={'app.apk','test.apk','SHA256SUMS.txt'},z.namelist()
+              assert z.testzip() is None
+              checks=dict((name,sha) for sha,name in (line.split() for line in z.read('SHA256SUMS.txt').decode().splitlines() if line.strip()))
+              assert set(checks)=={'app.apk','test.apk'}
+              for name,sha in checks.items():
+                  assert hashlib.sha256(z.read(name)).hexdigest()==sha
+              assert 1000000 <= z.getinfo('app.apk').file_size <= 200000000
+              (p/'candidate.apk').write_bytes(z.read('app.apk'))
+          PY
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          test -n "$sdk"
+          if test -x "$sdk/build-tools/35.0.0/aapt" && test -x "$sdk/build-tools/35.0.0/apksigner"; then
+            aapt="$sdk/build-tools/35.0.0/aapt"
+            signer="$sdk/build-tools/35.0.0/apksigner"
+          else
+            aapt=$(find "$sdk/build-tools" -name aapt -type f | sort -V | tail -n 1)
+            signer=$(find "$sdk/build-tools" -name apksigner -type f | sort -V | tail -n 1)
+          fi
+          test -x "$aapt"; test -x "$signer"
+          "$aapt" dump badging "$work/candidate.apk" > "$work/badging.txt"
+          grep -F "package: name='com.example.hebrewcrossword' versionCode='$CODE' versionName='$VERSION'" "$work/badging.txt"
+          "$signer" verify --verbose --print-certs "$work/candidate.apk" > "$work/signature.txt" 2>&1
+          python3 - "$work" <<'PY'
+          import hashlib,json,os,pathlib,re,sys
+          p=pathlib.Path(sys.argv[1]); out=p/'out'; env=os.environ
+          expected=env['SIGNER_SHA']
+          txt=(p/'signature.txt').read_text()
+          digs={m.replace(':','').lower() for m in re.findall(r'(?im)^.*?\bcertificate\s+SHA-?256\s+digest\s*:\s*([0-9a-f:]+)\s*$',txt)}
+          assert digs=={expected},digs
+          counts=re.findall(r'(?im)^\s*Number of signers\s*:\s*(\d+)\s*$',txt)
+          assert not counts or all(c=='1' for c in counts)
+          apk=(p/'candidate.apk').read_bytes()
+          name=f"Higi-{env['VERSION']}-DRY.apk"
+          h=hashlib.sha256(apk).hexdigest()
+          (out/name).write_bytes(apk)
+          manifest=dict(schemaVersion=1,channel='dry',repository=env['REPO'],packageName='com.example.hebrewcrossword',tag=env['TAG'],versionName=env['VERSION'],versionCode=int(env['CODE']),assetName=name,sha256=h,signerSha256=expected)
+          (out/'Higi-Dry-Manifest.json').write_text(json.dumps(manifest,indent=2)+'\n',encoding='utf-8')
+          (out/'SHA256SUMS.txt').write_text(f'{h}  {name}\n',encoding='utf-8')
+          (p/'notes.txt').write_text(f"Higi {env['VERSION']}-DRY\n\nversionCode: {env['CODE']}\nAPK SHA-256: {h}\nSigner SHA-256: {expected}\n\nLaisha Dekel printed-marker geometry: exact-series DRY administrator review only, physical grid proof and 24 clue proposals. Existing Dekel display regression tested offline on Android. DRY compilation, JVM tests and original signing certificate verified. Phone review of the current Laisha issue remains pending. No Firebase deployment or canonical rewrite. DRY prerelease only.\n",encoding='utf-8')
+          print('APK SHA-256:',h)
+          PY
+          (cd "$work/out" && sha256sum * > "$work/asset-digests.txt")
+      - name: Publish exact signed DRY APK and metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/higi-dry"
+          test "$(gh api "repos/$REPO/releases/latest" --jq .tag_name)" = "v0.15.224"
+          gh release create "$TAG" "$work/out/Higi-$VERSION-DRY.apk" "$work/out/Higi-Dry-Manifest.json" "$work/out/SHA256SUMS.txt" --repo "$REPO" --draft --prerelease --latest=false --target "$BUILD_SHA" --title "Higi $VERSION-DRY" --notes-file "$work/notes.txt"
+          gh api --paginate "repos/$REPO/releases?per_page=100" --jq ".[] | select(.tag_name == \"$TAG\")" > "$work/draft.json"
+          jq -e --arg tag "$TAG" '.tag_name == $tag and .draft == true and .prerelease == true and (.assets|length)==3' "$work/draft.json"
+          while read -r sha name; do
+            id=$(jq -er --arg n "$name" --arg d "sha256:$sha" '.assets[] | select(.name==$n and .digest==$d and .state=="uploaded") | .id' "$work/draft.json")
+            curl --fail --silent --show-error --location --retry 3 --header "Authorization: Bearer $GH_TOKEN" --header 'Accept: application/octet-stream' --output "$work/verify-$name" "https://api.github.com/repos/$REPO/releases/assets/$id"
+            printf '%s  %s\n' "$sha" "$work/verify-$name" | sha256sum -c -
+          done < "$work/asset-digests.txt"
+          gh release edit "$TAG" --repo "$REPO" --draft=false --prerelease --latest=false
+          for attempt in $(seq 1 8); do
+            gh api "repos/$REPO/releases/tags/$TAG" > "$work/published.json"
+            if jq -e --arg tag "$TAG" --arg apk "Higi-$VERSION-DRY.apk" '.tag_name==$tag and .draft==false and .prerelease==true and ([.assets[]|select(.name==$apk or .name=="SHA256SUMS.txt" or .name=="Higi-Dry-Manifest.json")|select(.state=="uploaded")]|length)==3' "$work/published.json"; then
+              test "$(gh api "repos/$REPO/releases/latest" --jq .tag_name)" = "v0.15.224"
+              echo "DRY UPDATE READY: https://github.com/$REPO/releases/tag/$TAG"
+              exit 0
+            fi
+            sleep 3
+          done
+          exit 1
+      - name: Report final result
+        if: ${{ always() }}
+        shell: bash
+        env:
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          set -euo pipefail
+          case "$JOB_STATUS" in success) state=success;; failure) state=failure;; *) state=error;; esac
+          gh api --method POST "repos/$REPO/statuses/$GITHUB_SHA" -f state="$state" -f context=higi-v225-dry-publish -f target_url="$GITHUB_SERVER_URL/$REPO/actions/runs/$GITHUB_RUN_ID" -f description="DRY distribution $JOB_STATUS"
