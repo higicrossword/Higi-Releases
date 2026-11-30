@@ -1,0 +1,227 @@
+package com.example.hebrewcrossword
+
+import kotlin.math.*
+
+/** Local, review-only geometry from exact Laisha printed markers. No OCR API or network. */
+internal object LaishaPrintedCropsV225 {
+    const val SERIES = "LAISHA_DEKEL"
+    val mask=listOf("....#......",".#.#.#.#.#.",".......#...",".#.#.###.#.","#....#.....",".###.#.###.",".....#....#",".#.###.#.#.","...#.......",".#.#.#.#.#.","......#....")
+    val across=intArrayOf(1,4,8,9,10,12,14,16,19,21,22,23)
+    val down=intArrayOf(1,2,3,5,6,7,11,13,15,17,18,20)
+    data class Rect(val l:Int,val t:Int,val r:Int,val b:Int)
+    data class Crop(val parts:List<Rect>,val score:Double,val row:Int,val markerX:Int)
+    data class Outcome(val crops:Map<String,Crop>,val lineCount:Int)
+    private data class Marker(val x:Int,val right:Int,val y:Int,val h:Int,val score:Double,val row:Int=0){val order get()=row*1100+1000-x}
+    private data class Template(val w:Int,val h:Int,val rows:List<Long>)
+    private data class Scaled(val w:Int,val h:Int,val weight:List<LongArray>,val sum:Int,val sumSq:Int){
+        val n get()=w*h
+        val centeredVariance get()=sumSq.toDouble()-sum.toDouble()*sum/n
+    }
+    private const val Q=16
+    private const val MIN_SCORE=.74
+    private fun gray(a:ByteArray,i:Int)=a[i].toInt() and 255
+    private fun occupied(a:ByteArray,x:Int,y:Int,w:Int)=gray(a,y*w+x)<140
+
+    fun verifyMask(a:ByteArray,w:Int,h:Int,grid:Rect):Boolean {
+        if(w!=1000 || h !in 1200..2400 || a.size!=w*h)return false
+        if(grid.l<0 || grid.t<0 || grid.r>w || grid.b>h || grid.r-grid.l !in 780..960 || grid.b-grid.t !in 750..980)return false
+        val dx=(grid.r-grid.l)/11.0; val dy=(grid.b-grid.t)/11.0
+        if(grid.b>=h*0.75 || grid.t>=h*0.2 || dx/dy !in .85..1.18)return false
+        for(r in 0..10)for(c in 0..10){
+            val x=grid.l+(c+.5)*dx; val y=grid.t+(r+.5)*dy
+            val x0=(x-dx*.2).roundToInt();val x1=(x+dx*.2).roundToInt()
+            val y0=(y-dy*.2).roundToInt();val y1=(y+dy*.2).roundToInt()
+            var dark=0;var total=0
+            for(yy in y0 until y1)for(xx in x0 until x1){if(gray(a,yy*w+xx)<128)dark++;total++}
+            if(total==0 || (dark*2>total)!=(mask[r][c]=='#'))return false
+        }
+        return true
+    }
+
+    private class Band(val top:Int,val bottom:Int,a:ByteArray){
+        val w=1000;val h=bottom-top
+        val bits=BooleanArray(w*h){occupied(a,it%w,top+it/w,w)}
+        val windows=LongArray(w*h)
+        val prefix=IntArray((w+1)*(h+1))
+        val cols=IntArray(w)
+        val anchors=BooleanArray(w)
+        init{
+            for(y in 0 until h){
+                var word=0L;var rowSum=0
+                for(x in w-1 downTo 0){word=(word shl 1) or if(bits[y*w+x])1L else 0L; windows[y*w+x]=word}
+                for(x in 0 until w){if(bits[y*w+x]){cols[x]++;rowSum++}; prefix[(y+1)*(w+1)+x+1]=prefix[y*(w+1)+x+1]+rowSum}
+            }
+            // Only small connected ink components can be the printed period to
+            // the left of a clue number. Restrict the search, not the score.
+            val seen=BooleanArray(bits.size);val queue=IntArray(bits.size)
+            for(i in bits.indices){
+                if(!bits[i] || seen[i])continue
+                var first=0;var end=1;queue[0]=i;seen[i]=true
+                var l=i%w;var r=l;var t=i/w;var b=t
+                while(first<end){
+                    val j=queue[first++];val x=j%w;val y=j/w
+                    l=min(l,x);r=max(r,x);t=min(t,y);b=max(b,y)
+                    for(yy in max(0,y-1)..min(h-1,y+1))for(xx in max(0,x-1)..min(w-1,x+1)){
+                        val k=yy*w+xx;if(bits[k] && !seen[k]){seen[k]=true;queue[end++]=k}
+                    }
+                }
+                if(end>=5 && r-l+1 in 2..12 && b-t+1 in 2..14){for(x in max(0,l-6)..min(w-1,l+5))anchors[x]=true}
+            }
+        }
+        fun count(l:Int,t:Int,r:Int,b:Int):Int {
+            val x0=l.coerceIn(0,w);val x1=r.coerceIn(0,w);val y0=t.coerceIn(0,h);val y1=b.coerceIn(0,h)
+            if(x1<=x0 || y1<=y0)return 0
+            val stride=w+1;return prefix[y1*stride+x1]-prefix[y0*stride+x1]-prefix[y1*stride+x0]+prefix[y0*stride+x0]
+        }
+    }
+
+    private fun scaled(t:Template,w:Int,h:Int):Scaled{
+        val rows=List(h){LongArray(5)};var sum=0;var sumSq=0
+        fun value(x:Int,y:Int)=((t.rows[y] ushr (t.w-1-x)) and 1L).toDouble()
+        for(y in 0 until h){
+            val fy=((y+.5)*t.h/h-.5).coerceIn(0.0,t.h-1.0);val y0=fy.toInt();val y1=min(t.h-1,y0+1);val dy=fy-y0
+            for(x in 0 until w){
+                val fx=((x+.5)*t.w/w-.5).coerceIn(0.0,t.w-1.0);val x0=fx.toInt();val x1=min(t.w-1,x0+1);val dx=fx-x0
+                val q=(Q*((value(x0,y0)*(1-dx)+value(x1,y0)*dx)*(1-dy)+(value(x0,y1)*(1-dx)+value(x1,y1)*dx)*dy)).roundToInt().coerceIn(0,Q)
+                sum+=q;sumSq+=q*q
+                for(k in 0..4)if(q and (1 shl k)!=0)rows[y][k]=rows[y][k] or (1L shl x)
+            }
+        }
+        return Scaled(w,h,rows,sum,sumSq)
+    }
+    private val variants:Map<Int,List<Scaled>> by lazy {
+        TEMPLATE_DATA.trim().lineSequence().filter{it.isNotBlank()}.map{line->
+            val fields=line.split(' ');val n=fields[0].toInt();val w=fields[1].toInt();val h=fields[2].toInt();val rows=fields[3].split(',').map{it.toLong(16)}
+            check(rows.size==h);n to Template(w,h,rows)
+        }.groupBy({it.first},{it.second}).mapValues{(_,ts)->ts.flatMap{t->
+            doubleArrayOf(.87,.93,1.0,1.07,1.14).flatMap{sy->doubleArrayOf(.87,.94,1.02,1.10).map{sx->
+                Math.rint(t.w*sx).toInt() to Math.rint(t.h*sy).toInt()
+            }}.distinct().map{(w,h)->scaled(t,w,h)}
+        }}
+    }
+    private fun candidates(b:Band,number:Int):List<Marker>{
+        val out=ArrayList<Marker>()
+        for(t in variants[number].orEmpty()){
+            if(t.h>b.h || t.w>b.w || t.w>=64)continue
+            val score=DoubleArray(b.w){-1.0};val ys=IntArray(b.w)
+            val n=t.n;val variance=t.centeredVariance
+            if(variance<=0)continue
+            for(x in 0..b.w-t.w){
+                if(!b.anchors[x])continue
+                for(y in 0..b.h-t.h){
+                    val ink=b.count(x,y,x+t.w,y+t.h)
+                    if(ink<=0 || ink>=n)continue
+                    val mean=ink.toDouble()*t.sum/n;val denom=sqrt((ink-ink.toDouble()*ink/n)*variance)
+                    if(denom<=0 || (min(t.sum,ink*Q)-mean)/denom<max(.52,score[x]))continue
+                    var dot=0
+                    for(r in 0 until t.h){val bits=b.windows[(y+r)*b.w+x];val a=t.weight[r]
+                        dot+=java.lang.Long.bitCount(bits and a[0])+2*java.lang.Long.bitCount(bits and a[1])+4*java.lang.Long.bitCount(bits and a[2])+8*java.lang.Long.bitCount(bits and a[3])+16*java.lang.Long.bitCount(bits and a[4])
+                    }
+                    val s=(dot-mean)/denom
+                    if(s>score[x]){score[x]=s;ys[x]=y}
+                }
+            }
+            repeat(8){
+                var x=-1;var best=.52
+                for(i in score.indices)if(score[i]>best){best=score[i];x=i}
+                if(x<0)return@repeat
+                val y=ys[x];val right=x+t.w-1;val left=x+1
+                var s=best
+                if(b.count(right+1,y,right+6,y+t.h)>10)s-=.24
+                if(b.count(left-5,y,left,y+t.h)>10)s-=.1
+                if(s>=.52)out.add(Marker(left,right,y,t.h,s))
+                for(i in max(0,x-12)..min(b.w-1,x+12))score[i]=-1.0
+            }
+        }
+        val unique=ArrayList<Marker>()
+        for(c in out.sortedByDescending{it.score}){if(unique.none{abs(c.x-it.x)<=9})unique.add(c);if(unique.size>=15)break}
+        return unique
+    }
+    private fun search(bands:List<Band>,seq:IntArray,start:Int,end:Int):List<Marker>?{
+        data class State(val score:Double,val list:List<Marker>)
+        var states=emptyList<State>()
+        for((idx,n) in seq.withIndex()){
+            val cs=(start until end).flatMap{i->candidates(bands[i],n).map{it.copy(row=i)}}
+            states=if(idx==0)cs.filter{it.row==start && it.x in 701..899}.map{State(it.score,listOf(it))}
+            else cs.mapNotNull{c->states.filter{p->c.order>p.list.last().order+35 && c.row-p.list.last().row in 0..3}.maxByOrNull{it.score}?.let{State(it.score+c.score,it.list+c)}}
+            if(states.isEmpty())return null
+        }
+        return states.maxByOrNull{it.score}?.list?.takeIf{it.all{c->c.score>=MIN_SCORE}}
+    }
+    private fun separator(b:Band,m:Marker):Int?{
+        val lo=max(m.x+8,m.right-2);val hi=min(b.w-1,m.right+12);var st=-1;val white=ArrayList<Pair<Int,Int>>()
+        for(k in lo..hi){if(b.cols[k]==0){if(st<0)st=k}else if(st>=0){white.add(st to k);st=-1}}
+        if(st>=0)white.add(st to hi+1)
+        return white.filter{it.second-it.first>=3 && it.second>=m.right}.minByOrNull{abs(it.first-m.right)}?.let{(a,z)->(a+z)/2}
+    }
+    private fun ranges(bands:List<Band>,starts:List<Marker>,start:Int,end:Int):List<List<Rect>>?{
+        val boundaries=starts.map{separator(bands[it.row],it)?:return null}
+        return starts.mapIndexed{idx,m->
+            val next=starts.getOrNull(idx+1);val stop=next?.row?:end-1;val rects=ArrayList<Rect>()
+            for(row in m.row..stop){
+                val b=bands[row];val l=b.cols.indexOfFirst{it>0};val r=b.cols.indexOfLast{it>0};if(l<0)continue
+                val ylo=if(row==start)0 else max(0,(bands[row-1].bottom+b.top)/2-b.top)
+                val yhi=if(row==end-1)b.h else min(b.h,(b.bottom+bands[row+1].top)/2-b.top)
+                var x0=max(0,l-3);var x1=min(b.w,r+4)
+                if(row==m.row)x1=min(x1,boundaries[idx]);if(next!=null && row==next.row)x0=max(x0,boundaries[idx+1]);if(x1-x0<5 || yhi<=ylo)continue
+                if(b.count(x0,ylo,x1,yhi)<8)continue
+                var il=x1;var ir=x0;var it=yhi;var ib=ylo
+                for(y in ylo until yhi)for(x in x0 until x1)if(b.bits[y*b.w+x]){il=min(il,x);ir=max(ir,x);it=min(it,y);ib=max(ib,y)}
+                rects.add(Rect(max(x0,il-2),b.top+max(ylo,it-3),min(x1,ir+3),b.top+min(yhi,ib+4)))
+            }
+            if(rects.isEmpty())return null
+            rects
+        }
+    }
+    fun locate(seriesId:String,gray:ByteArray,w:Int,h:Int,grid:Rect):Outcome?{
+        if(seriesId!=SERIES || !verifyMask(gray,w,h,grid))return null
+        val spans=ArrayList<Pair<Int,Int>>();var start=-1
+        for(y in grid.b until h){
+            var ink=0;for(x in 65 until 970)if(occupied(gray,x,y,w))ink++
+            if(ink>18){if(start<0)start=y}else if(start>=0){if(y-start>=7)spans.add(start to y);start=-1}
+        }
+        if(spans.size !in 10..20)return null
+        val split=(1 until spans.size).maxByOrNull{spans[it].first-spans[it-1].second}?:return null
+        if(split<5 || spans.size-split<5 || spans[split].first-spans[split-1].second<40)return null
+        if(spans.any{it.first-6<grid.b || it.second+6>h})return null
+        val bands=spans.map{Band(it.first-6,it.second+6,gray)}
+        val result=linkedMapOf<String,Crop>()
+        for((dir,seq,limits) in listOf(Triple("H",across,0 to split),Triple("V",down,split to bands.size))){
+            val marks=search(bands,seq,limits.first,limits.second)?:return null
+            val crops=ranges(bands,marks,limits.first,limits.second)?:return null
+            for(i in seq.indices){val m=marks[i];result[dir+seq[i]]=Crop(crops[i],m.score,m.row,m.x)}
+        }
+        if(result.size!=24)return null
+        val all=result.flatMap{(key,crop)->crop.parts.map{key to it}}
+        for(i in all.indices){val (key,a)=all[i];if(a.l<0||a.r>w||a.t<grid.b||a.b>h||a.r<=a.l||a.b<=a.t)return null
+            for(j in i+1 until all.size){val (other,b)=all[j];if(key!=other && max(a.l,b.l)<min(a.r,b.r) && max(a.t,b.t)<min(a.b,b.b))return null}
+        }
+        return Outcome(result,bands.size)
+    }
+    private val TEMPLATE_DATA="""
+1 22 24 0,38,78,1f8,3f8,3f8,78,78,78,78,78,78,78,78,78,60078,f0078,f0078,1f8078,1f807c,f00fc,601fe,7c,0
+1 21 24 0,18,38,fc,1fc,1fc,7c,7c,3c,3c,3c,3c,3c,3c,3c,3003c,7003c,f803c,f803c,f803e,7807e,7007e,3003e,0
+4 23 24 0,70,78,f8,f8,1f8,3f8,2f8,678,e78,c78,1878,1878,3f7e,3ffe,183ffe,1c0ffe,3e0078,3e0078,3e007c,3e00fc,1c00fe,7c,0
+8 25 25 0,780,1fe0,3c78,3838,7838,7818,7c1c,7e38,3f38,3ff0,1ff0,3ff8,79fc,707c,703e,30f01e,78f01e,78701e,fc701e,fc781c,783c78,781ff0,300fe0,0
+9 24 25 0,3e0,ff0,1ff8,1e3c,3c3e,3c1e,7c1e,7c1e,7c1e,7c1e,3c1e,3e1e,1ffe,ffe,13e,38003c,380038,7c0078,7c00f0,7c01e0,7c03c0,380780,300f00,0
+10 39 25 0,100,e007e0,1e00ff8,3e01e38,fe01e3c,fe01c1c,1e03c1e,1e03c1e,1e03c1e,e03c1e,e03c1e,e07c1e,e03c1e,e03c1e,e03c1e,1800f03c1e,1c00f03c1e,3e00e03c1e,3e00e01c1c,3e00f01e1c,3e03f00e3c,1c03f80ff8,803f807e0,0
+12 39 25 0,80,7007f0,f00ff8,3f01ffc,7f03c7c,7f0383c,f0303c,f0003c,f0007c,f00078,f00078,f00070,f000f0,f001e0,f001c0,c00f00380,1c00f00700,3e00f00e06,3e00f00c0e,3e01f01ffc,3e01f83ffc,1c03f83ff8,1c03f83ff8,0
+14 39 25 0,70,700070,f000f0,3f000f0,7f001f0,7f003f0,1f003f0,f007f0,f00ef0,f00cf0,f01cf0,f038f0,f03878,f07ffe,f07ffe,c00f07ffe,1e00f009f8,3e00f000f0,3e00f000f0,3f00f800f8,1e01f801f8,1c01f801fc,800f80038,0
+16 40 25 0,30,1e000f0,1e001e0,7e003c0,fe00780,fe00f00,be01e00,1e03e00,1e03c00,1e03df0,1e07ff8,1e07cfc,1e07c7c,1e0783e,1e0783e,1001e0783e,3801e0783e,7c01e0783e,7c01e07c3c,7c03e03c3c,7c03f03e7c,3807f01ff8,3807f00ff0,0
+19 40 24 0,e007e0,1e01ff0,3e03cf8,fe03c7c,fe07c3c,3e0783e,1e0783e,1e07c1e,1e07c1e,1e07c1e,1e03c1e,1e03f3e,1e01ffc,1e00f7c,1801e0007c,1c01e00078,3c01e000f8,7e01f000f0,7e01f001e0,3e03f003c0,1c03f80f00,1c03f80e00,0
+21 37 25 0,200000,fc0030,1fe0078,3bf01f8,61f03f8,60f83f8,f80f8,f80f8,f0078,f0078,e0078,1e0078,1c0078,380078,700078,600c00078,700c00078,f81818078,f83e78078,f87ff007c,787ff00fc,707ff01fe,201fe003e,0
+22 40 26 0,8000c0,3f003f8,7f807f8,1ffc0ffc,1c7c1e3c,383c1c3c,383c103c,3c003c,3c003c,78003c,780078,700078,f000f0,e000e0,1e001e0,1803c003c0,3c07800380,3c07020702,7e0e0e0e06,7e1ffe1ffe,7c1ffc1ffc,3c3ffc3ffc,183ff81ff8,10000000,0
+23 39 24 0,e00070,3f801fc,7fc07fc,e7c0e7c,1c3e0c3c,3e003c,1e003c,1c0078,1c03f8,3c03fc,3c00fc,78003e,70003e,e0001e,801c0001e,c0380081e,1e03000c1e,3e06060c1e,3e0ffe0c1e,3e1ffc0e3e,1e1ffc07fc,1c1ffc03f8,0
+2 23 25 0,3f8,7f8,ffc,1e3c,1c3e,81e,1e,3c,3c,3c,38,78,f0,e0,c01c0,1c0380,3e0702,3e0f86,3e0ffe,1e1ffe,1c1ffc,181fbc,80000,0
+3 23 25 0,f8,3fc,ffc,e7c,1c3c,1878,78,f0,3f0,3f8,3f8,7c,3c,3e,8003e,1c1c3e,3c1c3e,3e1c3c,3e1c3c,3e1e7c,3c0ff8,1803f0,e0,0
+5 23 25 0,4,3fc,3fc,3fc,3fc,700,700,7f0,7f8,ff8,ffc,67c,3c,3e,1e,c001e,1e001e,3e181c,3e1c3c,1e0e3c,1e0ff8,e07f0,c0380,0
+6 24 25 0,30,f0,1e0,3c0,780,f00,f00,1e00,1e00,3ff0,3f7c,3e3c,3c3e,3c1e,3c1e,183c1e,3c3c1e,7c3c1e,7c3c1e,7c1e3e,3c1f7c,380ff8,380070,0
+7 22 24 0,7fe,ffe,ffe,ffe,1c,1c,3c,38,38,78,70,f0,e0,401e0,601e0,f03c0,1f03c0,1f07c0,1f0780,f0780,f0780,60380,0
+11 35 25 0,40000,e0038,1e0078,7e01f8,7e01f8,7e03f8,1e0078,1e0078,1e0078,1e0078,1e0078,1f0078,1f003c,1f003c,801f003c,1c01f003c,3c01f003c,3e01e003c,3e01f007c,3e01f007c,3c03f80fe,3c03f80fe,1803e0078,0
+13 38 25 0,3000f0,7003f8,f00ffc,3f81e7c,3f81c7c,f80078,f80078,f800f0,f803f8,f807f8,7800fc,78007c,78003c,78003c,c0078003e,e0078183e,1f0078183e,1f00781c3c,1f00f81c3c,1f00fc0e7c,e01fc0ff8,e00fc07f0,20,0
+15 38 25 0,8,3003fc,f807fc,1f807fc,3f807f8,1f80700,f80700,780fe0,780ff8,780ffc,780ffc,78047c,78003c,78003c,40078003e,e0078001e,f0078183c,1f0078183c,1f00781c3c,1f00fc1e78,f01fc0ff8,e00fc07f0,400100300,0
+17 37 24 0,1c07fe,3c0ffe,fc0ffe,1fc0ffe,1fc0e1c,7c041c,3c003c,3c003c,3c0078,3c0078,3c0070,3c00f0,3c00e0,3c01e0,3003c01e0,7003c03c0,f803c03c0,f803c07c0,f803c07c0,7807e0f80,7007e0f80,3003e0780,0
+18 40 24 0,7c0,1c01ff0,3c03c78,fc03838,1fc07838,fc07838,3e07c38,3e03e38,3e03ff8,1c03ff0,1c03ff8,1c03ff8,1e078fc,1e0707c,1001e0f03e,3801e0f01e,7801e0f01e,7c01e0701e,7c01e0781c,7c03e07c3c,7807f03ff8,3807f01fe0,0
+20 41 24 0,7c007e0,fe00ff0,3ff01e78,3df01c38,78f83c3c,60f83c3c,20f83c3c,f87c1e,f07c1e,f07c1e,e0781e,1e0781e,1c0781e,3c07c1e,3007807c1e,700f007c1e,f80e003c1e,fc1c183c3c,fc3ff83c3c,f87ff81e38,787ff81ff8,307ff007f0,0
+"""
+}
