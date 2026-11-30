@@ -1,0 +1,178 @@
+name: Higi 0.15.224 - publish approved and tested normal APK
+
+on:
+  push:
+    branches: ['qa/v0.15.224-dekel-display']
+    paths: ['release-authorizations/v0.15.224.json']
+
+permissions:
+  actions: read
+  contents: write
+
+concurrency:
+  group: higi-public-normal-release
+  cancel-in-progress: false
+
+jobs:
+  publish-approved-apk:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      REPO: higicrossword/Higi-Releases
+      GH_TOKEN: ${{ github.token }}
+      HIGI_VERSION: '0.15.224'
+      HIGI_CODE: '374'
+      BUILD_RUN: '46367405832'
+      BUILD_SHA: 'bb4014e26173eb2bb1e0201a13105586f8a04de7'
+      QA_RUN: '46368803550'
+      QA_SHA: 'f63751ceecbe9fa45e3982d2e4a29a2ca43adfd6'
+      ARTIFACT_ID: '15352484664'
+      ARTIFACT_SHA: '0ec45b03dc67acb3486297752c4c32740155b13df9c9cf52f8805cd04da2584f'
+      EVIDENCE_ID: '15353886362'
+      EVIDENCE_SHA: 'a221f5286d15f14b9896f3b07abff79b77adfbeec95fb4b56ae4805fd7eb6853'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Require explicit version approval and verify both pinned QA runs
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $approval = Get-Content -Raw -LiteralPath 'release-authorizations/v0.15.224.json' | ConvertFrom-Json
+          if ($approval.version -ne $env:HIGI_VERSION -or [int]$approval.versionCode -ne [int]$env:HIGI_CODE -or [string]$approval.buildRun -ne $env:BUILD_RUN -or [string]$approval.qaRun -ne $env:QA_RUN -or $approval.artifactSha256 -ne $env:ARTIFACT_SHA -or $approval.approved -ne $true) { throw 'Missing or mismatched explicit release approval' }
+          function ApiJson([string]$endpoint) {
+            $raw = & gh api $endpoint | Out-String
+            if ($LASTEXITCODE -ne 0) { throw "API request failed: $endpoint" }
+            return ($raw | ConvertFrom-Json)
+          }
+          $b = ApiJson "repos/$env:REPO/actions/runs/$env:BUILD_RUN"
+          $q = ApiJson "repos/$env:REPO/actions/runs/$env:QA_RUN"
+          if ($b.head_sha -ne $env:BUILD_SHA -or $b.head_branch -ne 'qa/v0.15.224-dekel-display' -or $b.status -ne 'completed') { throw 'Build source mismatch' }
+          if ($q.head_sha -ne $env:QA_SHA -or $q.head_branch -ne 'qa/v0.15.224-dekel-display' -or $q.conclusion -ne 'success' -or $q.status -ne 'completed') { throw 'Android retry QA not successful' }
+          $bj = ApiJson "repos/$env:REPO/actions/runs/$env:BUILD_RUN/jobs?per_page=100"
+          $qj = ApiJson "repos/$env:REPO/actions/runs/$env:QA_RUN/jobs?per_page=100"
+          $okBuild = @($bj.jobs | Where-Object {$_.name -eq 'build-test-candidate' -and $_.conclusion -eq 'success'})
+          $okQa = @($qj.jobs | Where-Object {$_.name -eq 'android-display-regression' -and $_.conclusion -eq 'success'})
+          if ($okBuild.Count -ne 1 -or $okQa.Count -ne 1) { throw 'Required build or Android instrumentation job missing' }
+          $testStep = @($okQa[0].steps | Where-Object {$_.name -eq 'Verify persisted segments and rendered pixels on Android' -and $_.conclusion -eq 'success'})
+          if ($testStep.Count -ne 1) { throw 'Actual Android test not verified' }
+          foreach ($p in @(@($env:ARTIFACT_ID,$env:ARTIFACT_SHA,$env:BUILD_RUN,'Higi-0.15.224-Android-QA'),@($env:EVIDENCE_ID,$env:EVIDENCE_SHA,$env:QA_RUN,'Higi-0.15.224-Android-display-retry-evidence'))) {
+            $a = ApiJson "repos/$env:REPO/actions/artifacts/$($p[0])"
+            if ($a.expired -or $a.digest -ne "sha256:$($p[1])" -or [string]$a.workflow_run.id -ne [string]$p[2] -or $a.name -ne $p[3]) { throw 'Pinned artifact metadata mismatch' }
+            $zip = Join-Path $env:RUNNER_TEMP "$($p[0]).zip"
+            & curl.exe --silent --show-error --fail --location --retry 3 --header "Authorization: Bearer $env:GH_TOKEN" --header 'Accept: application/vnd.github+json' --output $zip "https://api.github.com/repos/$env:REPO/actions/artifacts/$($p[0])/zip"
+            if ($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant() -ne $p[1]) { throw 'Pinned artifact archive digest mismatch' }
+          }
+          $pair = Join-Path $env:RUNNER_TEMP 'qa-pair'
+          $zip = Join-Path $env:RUNNER_TEMP "$env:ARTIFACT_ID.zip"
+          & python -c 'import pathlib,zipfile,sys; z=zipfile.ZipFile(sys.argv[1]); assert set(z.namelist())=={"app.apk","test.apk","SHA256SUMS.txt"}; assert z.testzip() is None; z.extractall(sys.argv[2])' $zip $pair
+          if ($LASTEXITCODE -ne 0) { throw 'Artifact extraction failed' }
+          & python -c 'import hashlib,pathlib,sys; p=pathlib.Path(sys.argv[1]); rows=[r.split() for r in (p/"SHA256SUMS.txt").read_text().splitlines() if r.strip()]; assert sorted(r[1] for r in rows)==["app.apk","test.apk"]; assert all(len(r)==2 and hashlib.sha256((p/r[1]).read_bytes()).hexdigest()==r[0].lower() for r in rows)' $pair
+          if ($LASTEXITCODE -ne 0) { throw 'Signed APK pair integrity verification failed' }
+          $evidence = Join-Path $env:RUNNER_TEMP "$env:EVIDENCE_ID.zip"
+          & python -c 'import zipfile,sys,re; z=zipfile.ZipFile(sys.argv[1]); assert z.testzip() is None; names=[n for n in z.namelist() if n.endswith("android-display-test.txt")]; assert len(names)==1; s=z.read(names[0]).decode("utf-8"); assert "exactStoredRowsRenderOnlyOwnedPixelsAndProtectManualOverride" in s and "OK (1 test)" in s and not re.search(r"FAILURES!!!|INSTRUMENTATION_FAILED|INSTRUMENTATION_ABORTED|Process crashed",s)' $evidence
+          if ($LASTEXITCODE -ne 0) { throw 'Instrumentation evidence not valid' }
+          $base = Join-Path $env:RUNNER_TEMP 'higi-baseline'
+          New-Item -ItemType Directory -Force -Path $base | Out-Null
+          & gh release download v0.15.223 --repo $env:REPO --pattern Higi-latest.apk --dir $base
+          if ($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath (Join-Path $base 'Higi-latest.apk') -Algorithm SHA256).Hash.ToLowerInvariant() -ne '6f7920c03791d0a4a9a091f71a2d20438d99d7ac944a35245579ae8035972623') { throw 'Pinned prior APK mismatch' }
+          Add-Content -Path $env:GITHUB_ENV -Value "HIGI_BUILT_APK=$(Join-Path $pair 'app.apk')"
+
+      - name: Verify version, package and original signing certificate
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $sdk = $env:ANDROID_HOME
+          if (!$sdk) { $sdk = $env:ANDROID_SDK_ROOT }
+          if (!$sdk) { throw 'Android SDK unavailable' }
+          $tools = Join-Path $sdk 'build-tools'
+          $aapt = @(Get-ChildItem $tools -Filter aapt.exe -Recurse -File | Sort-Object FullName -Descending | Select-Object -First 1)
+          $signer = @(Get-ChildItem $tools -Filter apksigner.bat -Recurse -File | Sort-Object FullName -Descending | Select-Object -First 1)
+          if (!$aapt -or !$signer) { throw 'Android packaging tools unavailable' }
+          $apk = $env:HIGI_BUILT_APK
+          $line = (& ($aapt[0].FullName) dump badging $apk | Select-String '^package:').ToString()
+          $expected = "name='com.example.hebrewcrossword' versionCode='$($env:HIGI_CODE)' versionName='$($env:HIGI_VERSION)'"
+          if (!$line.Contains($expected)) { throw "Wrong APK package/version: $line" }
+          $baseline = Join-Path $env:RUNNER_TEMP 'higi-baseline/Higi-latest.apk'
+          $oldCert = (& ($signer[0].FullName) verify --print-certs $baseline 2>&1 | Out-String)
+          if ($LASTEXITCODE -ne 0) { throw 'Baseline APK signature is invalid' }
+          $newCert = (& ($signer[0].FullName) verify --print-certs $apk 2>&1 | Out-String)
+          if ($LASTEXITCODE -ne 0) { throw 'New APK signature is invalid' }
+          $re = '(?i)certificate\s+SHA-?256\s+digest\s*:\s*([0-9a-f:]+)'
+          $old = ([regex]::Match($oldCert,$re).Groups[1].Value -replace '[^0-9A-Fa-f]','').ToLowerInvariant()
+          $new = ([regex]::Match($newCert,$re).Groups[1].Value -replace '[^0-9A-Fa-f]','').ToLowerInvariant()
+          if ($old -ne '3d3045b10214de7fdc3f08c254a3475d95fa2294cd8fcfa5afcb768f46735599' -or $new -ne $old) { throw 'Signing certificate mismatch: cannot upgrade installed Higi' }
+          Add-Content -Path $env:GITHUB_ENV -Value "HIGI_VERIFIED_SIGNER=$new"
+          Write-Host 'Validated signed NORMAL candidate APK with the installed app certificate.'
+
+      - name: Publish verified regular update with original signer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = "v$env:HIGI_VERSION"
+          $previous = (& gh api "repos/$env:REPO/releases/latest" | Out-String | ConvertFrom-Json)
+          if ($LASTEXITCODE -ne 0 -or $previous.tag_name -ne 'v0.15.223' -or $previous.draft -or $previous.prerelease) { throw 'Unexpected prior normal release' }
+          $oldAsset = @($previous.assets | Where-Object {$_.name -eq 'Higi-latest.apk' -and $_.digest -eq 'sha256:6f7920c03791d0a4a9a091f71a2d20438d99d7ac944a35245579ae8035972623'})
+          if ($oldAsset.Count -ne 1) { throw 'Prior public APK digest mismatch' }
+          $tags = @(& gh api --paginate "repos/$env:REPO/releases?per_page=100" --jq '.[].tag_name')
+          if ($LASTEXITCODE -ne 0 -or $tags -contains $tag) { throw 'Release already exists or listing failed; no overwrite' }
+          $refs = @(& gh api "repos/$env:REPO/git/matching-refs/tags/$tag" --jq '.[].ref')
+          if ($LASTEXITCODE -ne 0 -or $refs -contains "refs/tags/$tag") { throw 'Tag already exists or listing failed; no overwrite' }
+          $out = Join-Path $env:RUNNER_TEMP 'higi-v224-normal'
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          $name = "Higi-$env:HIGI_VERSION.apk"
+          $apk = Join-Path $out $name
+          $latestApk = Join-Path $out 'Higi-latest.apk'
+          Copy-Item -LiteralPath $env:HIGI_BUILT_APK -Destination $apk
+          Copy-Item -LiteralPath $apk -Destination $latestApk
+          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $apk).Hash.ToLowerInvariant()
+          $sumsPath = Join-Path $out 'SHA256SUMS.txt'
+          $notesPath = Join-Path $out 'notes.txt'
+          $nl = [Environment]::NewLine
+          [IO.File]::WriteAllText($sumsPath,("$hash  $name"+$nl+"$hash  Higi-latest.apk"+$nl),[Text.UTF8Encoding]::new($false))
+          $notes = @("Higi $env:HIGI_VERSION","","versionCode: $env:HIGI_CODE","APK SHA-256: $hash","Signer SHA-256: $env:HIGI_VERIFIED_SIGNER","","Exact-series Dekel Monday and Wednesday display-only fix based on v223. The actual signed QA APK passed JVM tests and offline Android instrumentation for exact stored row segments, pixel ownership and manual crop protection. No retrospective canonical changes, no OCR or AI changes, no Firebase rules or Remote Config changes.","") -join $nl
+          [IO.File]::WriteAllText($notesPath,$notes,[Text.UTF8Encoding]::new($false))
+          $current = (& gh api "repos/$env:REPO/releases/latest" --jq .tag_name | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0 -or $current -ne 'v0.15.223') { throw 'Prior latest changed' }
+          & gh release create $tag $apk $latestApk $sumsPath --repo $env:REPO --draft --latest=false --target $env:BUILD_SHA --title "Higi $env:HIGI_VERSION" --notes-file $notesPath
+          if ($LASTEXITCODE -ne 0) { throw 'Draft creation failed' }
+          $rel = @()
+          for ($page=1; $page -le 20; $page++) {
+            $raw = (& gh api "repos/$env:REPO/releases?per_page=100&page=$page" | Out-String)
+            if ($LASTEXITCODE -ne 0) { throw 'Could not read draft metadata' }
+            $items = @($raw | ConvertFrom-Json)
+            $rel += @($items | Where-Object {$_.tag_name -eq $tag})
+            if ($items.Count -lt 100) { break }
+          }
+          if ($rel.Count -ne 1 -or !$rel[0].draft -or $rel[0].prerelease -or $rel[0].assets.Count -ne 3) { throw 'Draft metadata verification failed' }
+          foreach ($p in @($apk,$latestApk,$sumsPath)) {
+            $assetName = [IO.Path]::GetFileName($p)
+            $expectedHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $p).Hash.ToLowerInvariant()
+            $asset = @($rel[0].assets | Where-Object {$_.name -eq $assetName -and $_.state -eq 'uploaded'})
+            if ($asset.Count -ne 1 -or $asset[0].digest -ne "sha256:$expectedHash") { throw "Remote asset digest mismatch: $assetName" }
+            $verify = Join-Path $out "verified-$assetName"
+            & curl.exe --silent --show-error --fail --location --retry 3 --header "Authorization: Bearer $env:GH_TOKEN" --header 'Accept: application/octet-stream' --output $verify "https://api.github.com/repos/$env:REPO/releases/assets/$($asset[0].id)"
+            if ($LASTEXITCODE -ne 0 -or (Get-FileHash -Algorithm SHA256 -LiteralPath $verify).Hash.ToLowerInvariant() -ne $expectedHash) { throw "Downloaded asset verification failed: $assetName" }
+          }
+          $current = (& gh api "repos/$env:REPO/releases/latest" --jq .tag_name | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0 -or $current -ne 'v0.15.223') { throw 'Prior latest changed before publication' }
+          & gh release edit $tag --repo $env:REPO --draft=false --latest
+          if ($LASTEXITCODE -ne 0) { throw 'Normal publication failed' }
+          for ($attempt=1; $attempt -le 8; $attempt++) {
+            $published = (& gh api "repos/$env:REPO/releases/latest" | Out-String | ConvertFrom-Json)
+            if ($LASTEXITCODE -eq 0 -and $published.tag_name -eq $tag -and !$published.draft -and !$published.prerelease -and $published.assets.Count -eq 3) {
+              $publicApks = @($published.assets | Where-Object {($_.name -eq $name -or $_.name -eq 'Higi-latest.apk') -and $_.digest -eq "sha256:$hash" -and $_.state -eq 'uploaded'})
+              if ($publicApks.Count -eq 2 -and $published.body.Contains("versionCode: $env:HIGI_CODE") -and $published.body.Contains("APK SHA-256: $hash") -and $published.body.Contains("Signer SHA-256: $env:HIGI_VERIFIED_SIGNER")) {
+                Write-Host "NORMAL UPDATE READY: https://github.com/$env:REPO/releases/tag/$tag"
+                Write-Host "Remote Config gate may now target versionCode $env:HIGI_CODE; no config write performed."
+                return
+              }
+            }
+            Start-Sleep -Seconds 3
+          }
+          throw 'Published latest release verification failed'
+
