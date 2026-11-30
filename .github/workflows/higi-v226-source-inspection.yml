@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
   statuses: write
 
 concurrency:
@@ -210,15 +210,16 @@ jobs:
                   starts=[i for i,l in enumerate(lines) if any(re.search(x,l) for x in patterns)]
                   ranges=set()
                   for i in starts:
-                      if re.match(r'^    (private |internal |public )?fun ',lines[i]):
+                      if False:
                           end=next((j for j in range(i+1,len(lines)) if re.match(r'^    (private |internal |public )?(fun |data class |class |val |var )',lines[j])),len(lines))
                           ranges.update(range(i,end))
                       else: ranges.update(range(max(0,i-5),min(len(lines),i+8)))
                   for i in sorted(ranges): print(f'{i+1}: {lines[i]}')
               print('END '+name)
-          show('MainActivity.kt',[r'private fun (prepareFullAuto|enrichClueGeometry|canonicalGeometryForSource|enqueueMissingCanonicalCrops|validGeometrySubset)',r'GridDetector\.locate',r'LocalOcrCropPass\.runForSource'])
-          for n in ['GridDetector.kt','HafuchGridTemplate.kt','LaishaReviewV225.kt','ClueGeometry.kt','ClueRegionValidation.kt','DekelProductionColumnsV223.kt','LocalOcrCropPass.kt']:
-              show(n,[],True)
+          show('MainActivity.kt',[r'GridDetector\.locate',r'knownLayout',r'val referenceDecision=',r'val decision=GridRefinement',r'val local=LocalOcrCropPass',r'val oldTrusted=',r'val combined=linkedMapOf<ClueEditorModel.Key,ClueGeometry>',r'DekelReviewIdentity.seriesForTitle\(prepared.title\)',r'val protected=cached.approvedClueKeys',r'private fun prepareFullAuto\(',r'private fun prepareFullAutoFrom',r'val issue=pendingCanonicalIssueKey'])
+          show('LocalOcrCropPass.kt',[r'fun runForSource\(',r'fun run\(',r'DekelProductionColumnsV223',r'val base=run\('])
+          show('DekelProductionColumnsV223.kt',[r'fun geometry\(',r'ClueGeometryEvidence.LOCAL_OCR_ANCHORED'])
+          show('ClueRegionValidation.kt',[r'fun validateGeometryNormalized\('])
           '@ | Set-Content -Encoding utf8 (Join-Path $env:RUNNER_TEMP 'inspect.py')
           & python (Join-Path $env:RUNNER_TEMP 'inspect.py')
           if ($LASTEXITCODE -ne 0) { throw 'Source inspection failed' }
