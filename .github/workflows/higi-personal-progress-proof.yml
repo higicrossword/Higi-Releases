@@ -1,0 +1,44 @@
+name: Higi personal progress - rules emulator and policy QA
+on:
+  push:
+    branches: ['qa/personal-progress-sync-20261201']
+    paths: ['.github/workflows/higi-personal-progress-proof.yml','cloud-tools/personal-progress/**']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  rules-emulator:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.11'}
+      - uses: actions/setup-node@v4
+        with: {node-version: '22'}
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: '21'}
+      - name: Read pinned baseline rules from existing source archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --silent --show-error --fail --location --retry 3 \
+            --header "Authorization: Bearer $GH_TOKEN" \
+            --header "Accept: application/octet-stream" \
+            --header "X-GitHub-Api-Version: 2022-11-28" \
+            --output "$RUNNER_TEMP/pinned-source.zip" \
+            "https://api.github.com/repos/higicrossword/Higi-Releases/releases/assets/720424907"
+          echo "ad14647edf7facd1d20309cfd2ae48cca779288ad06488c4d80b2404d8933dd7  $RUNNER_TEMP/pinned-source.zip" | sha256sum --check
+          unzip -p "$RUNNER_TEMP/pinned-source.zip" 'HebrewCrosswordApp_v0.15.175/firebase/database.rules.json' > "$RUNNER_TEMP/baseline.json"
+          python3 cloud-tools/personal-progress/rules.py "$RUNNER_TEMP/baseline.json" "$RUNNER_TEMP/candidate.json"
+      - name: Install dependencies
+        run: npm install --no-save --no-package-lock firebase-tools@14 firebase@11 @firebase/rules-unit-testing@4
+      - name: Check full rules in local Firebase emulator, no live cloud access
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo '{"emulators":{"database":{"port":9000,"host":"127.0.0.1"},"ui":{"enabled":false}}}' > firebase.json
+          BASELINE_JSON="$RUNNER_TEMP/baseline.json" RULES_JSON="$RUNNER_TEMP/candidate.json" npx firebase emulators:exec --only database --project demo-higi-personal-progress 'node cloud-tools/personal-progress/rules-test.cjs'
