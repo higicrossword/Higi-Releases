@@ -8,7 +8,7 @@ permissions:
   contents: read
 jobs:
   fingerprint:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     env:
       GH_TOKEN: ${{ github.token }}
@@ -20,11 +20,14 @@ jobs:
           apk="$RUNNER_TEMP/Higi-0.15.226.apk"
           gh release download v0.15.226 --repo higicrossword/Higi-Releases --pattern 'Higi-0.15.226.apk' --output "$apk"
           echo "f43cb1cbef4472b22af824c9444c72ea24b78acf828e2b3871591939cd69f8ce  $apk" | sha256sum --check
-          signer="$(find "${ANDROID_HOME:?}" -name apksigner -type f | sort -V | tail -n 1)"
+          signer="$(find "${ANDROID_HOME:?}/build-tools" -name apksigner -type f | sort -V | grep -v "/37" | tail -n 1)"
           test -x "$signer"
-          out="$("$signer" verify --print-certs "$apk")"
-          sha256="$(printf '%s\n' "$out" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | tr 'A-F' 'a-f' | tr -d ':')"
-          sha1="$(printf '%s\n' "$out" | sed -n 's/^Signer #1 certificate SHA-1 digest: //p' | tr 'A-F' 'a-f' | tr -d ':')"
+          "$signer" verify --print-certs "$apk" > "$RUNNER_TEMP/cert.txt"
+          cat "$RUNNER_TEMP/cert.txt"
+          out="$(cat "$RUNNER_TEMP/cert.txt")"
+          sha256="$(printf '%s\n' "$out" | sed -n 's/^.*certificate SHA-256 digest:[[:space:]]*//p' | tr 'A-F' 'a-f' | tr -d ':\r\t ')"
+          sha1="$(printf '%s\n' "$out" | sed -n 's/^.*certificate SHA-1 digest:[[:space:]]*//p' | tr 'A-F' 'a-f' | tr -d ':\r\t ')"
+          printf 'Extracted SHA-1=%s SHA-256=%s\n' "$sha1" "$sha256"
           [[ "$sha256" == '3d3045b10214de7fdc3f08c254a3475d95fa2294cd8fcfa5afcb768f46735599' ]]
           [[ "$sha1" =~ ^[0-9a-f]{40}$ ]]
           printf 'VERIFIED_CERT_SHA1=%s\nVERIFIED_CERT_SHA256=%s\n' "$sha1" "$sha256"
