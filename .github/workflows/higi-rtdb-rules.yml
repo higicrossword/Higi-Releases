@@ -1,7 +1,13 @@
-name: Higi - Firebase RTDB Rules v205 (guarded)
+name: Higi - Firebase RTDB Rules (guarded)
 on:
   workflow_dispatch:
     inputs:
+      target:
+        description: 'Select a narrow rules change; existing v205 option is unchanged'
+        type: choice
+        required: true
+        default: image-v205
+        options: [image-v205, personal-progress]
       operation:
         description: 'First run audit; publish only after reviewing the audit'
         type: choice
@@ -9,7 +15,7 @@ on:
         default: audit
         options: [audit, publish]
       confirmation:
-        description: 'For publish without Firebase ETag enter PUBLISH-NONATOMIC-0.15.205 (acknowledges small concurrency risk)'
+        description: 'Leave empty for audit; for publish use the target-specific confirmation after audit'
         type: string
         required: false
 permissions:
@@ -21,7 +27,7 @@ concurrency:
 jobs:
   guarded-rules:
     name: Audit and optionally publish image-only RTDB rules
-    if: github.repository == 'higicrossword/Higi-Releases' && github.ref == 'refs/heads/main'
+    if: github.repository == 'higicrossword/Higi-Releases' && github.ref == 'refs/heads/main' && inputs.target == 'image-v205'
     runs-on: ubuntu-latest
     environment: higi-firebase-rules
     timeout-minutes: 35
@@ -127,3 +133,92 @@ jobs:
               echo 'Encrypted backup uploaded, rules published and verified via server readback.'
             fi
           } >> "$GITHUB_STEP_SUMMARY"
+
+  guarded-personal-progress:
+    name: Audit and optionally publish personal progress rules
+    if: github.repository == 'higicrossword/Higi-Releases' && github.ref == 'refs/heads/main' && inputs.target == 'personal-progress'
+    runs-on: ubuntu-latest
+    environment: higi-firebase-rules
+    timeout-minutes: 25
+    env:
+      HIGI_RULES_OUT: /tmp/higi-personal-progress
+    steps:
+      - name: Validate requested operation before obtaining cloud credentials
+        shell: bash
+        env:
+          OPERATION: ${{ inputs.operation }}
+          CONFIRMATION: ${{ inputs.confirmation }}
+        run: |
+          set -euo pipefail
+          [[ "$OPERATION" == 'audit' || "$OPERATION" == 'publish' ]]
+          if [[ "$OPERATION" == 'publish' ]]; then
+            [[ "$CONFIRMATION" == 'PUBLISH-PERSONAL-PROGRESS' || "$CONFIRMATION" == 'PUBLISH-NONATOMIC-PERSONAL-PROGRESS' ]] || { echo 'BLOCKED: explicit target-specific publish confirmation required'; exit 1; }
+          fi
+          echo "Requested $OPERATION for personal-progress in higi-8b169"
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.11'}
+      - uses: actions/setup-node@v4
+        with: {node-version: '22'}
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: '21'}
+      - name: Authenticate using existing guarded rules deployment identity
+        id: auth
+        uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: projects/568171802572/locations/global/workloadIdentityPools/github-higi/providers/rtdb-rules
+          service_account: higi-rtdb-deployer@higi-8b169.iam.gserviceaccount.com
+          project_id: higi-8b169
+          token_format: access_token
+          access_token_scopes: |
+            https://www.googleapis.com/auth/firebase.database
+            https://www.googleapis.com/auth/userinfo.email
+          create_credentials_file: false
+      - name: Read actual current live rules; prepare additive candidate
+        env:
+          FIREBASE_ACCESS_TOKEN: ${{ steps.auth.outputs.access_token }}
+        run: python3 cloud-tools/higi-personal-progress-deploy.py prepare
+      - name: Install Firebase emulator dependencies
+        run: npm install --no-save --no-package-lock firebase-tools@14 firebase@11 @firebase/rules-unit-testing@4
+      - name: Verify personal progress against exact current live rules
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo '{"emulators":{"database":{"port":9000,"host":"127.0.0.1"},"ui":{"enabled":false}}}' > firebase.json
+          BASELINE_JSON="$HIGI_RULES_OUT/live-original.json" RULES_JSON="$HIGI_RULES_OUT/candidate.json" npx firebase emulators:exec --only database --project demo-higi-personal-progress 'node cloud-tools/personal-progress/rules-test.cjs'
+      - name: Encrypt pre-change backup
+        if: inputs.operation == 'publish'
+        shell: bash
+        env:
+          BACKUP_PASSWORD: ${{ secrets.HIGI_RULES_BACKUP_PASSWORD }}
+        run: |
+          set -euo pipefail
+          [[ ${#BACKUP_PASSWORD} -ge 32 ]]
+          openssl enc -aes-256-cbc -salt -pbkdf2 -iter 250000 -in "$HIGI_RULES_OUT/live-original.json" -out "$HIGI_RULES_OUT/live-original.json.enc" -pass env:BACKUP_PASSWORD
+          test -s "$HIGI_RULES_OUT/live-original.json.enc"
+      - uses: actions/upload-artifact@v4
+        if: inputs.operation == 'publish'
+        with:
+          name: Higi-personal-progress-rules-backup-${{ github.run_id }}
+          path: /tmp/higi-personal-progress/live-original.json.enc
+          if-no-files-found: error
+          retention-days: 30
+      - name: Publish after backup, emulator and fresh live check
+        if: inputs.operation == 'publish'
+        env:
+          FIREBASE_ACCESS_TOKEN: ${{ steps.auth.outputs.access_token }}
+          HIGI_PUBLISH_CONFIRM: ${{ inputs.confirmation }}
+        run: python3 cloud-tools/higi-personal-progress-deploy.py publish
+      - name: Record verified result
+        if: success()
+        env:
+          OPERATION: ${{ inputs.operation }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$OPERATION" == 'audit' ]]; then
+            echo '### Read-only personal-progress audit passed; no live rules changed.' >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo '### Personal-progress rules published, encrypted backup created, live readback verified.' >> "$GITHUB_STEP_SUMMARY"
+          fi
