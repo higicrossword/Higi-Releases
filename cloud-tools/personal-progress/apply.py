@@ -5,6 +5,7 @@ import pathlib
 import re
 import shutil
 import sys
+from configure_google import configure_file
 
 root=pathlib.Path(sys.argv[1]).resolve()
 here=pathlib.Path(__file__).resolve().parent
@@ -160,6 +161,8 @@ g=once(g,"dependencies {",'''dependencies {
     implementation("androidx.credentials:credentials-play-services-auth:1.3.0")
     implementation("com.google.android.libraries.identity.googleid:googleid:1.1.1")
 ''',"credential dependencies")
+# Configure only Higi Android OAuth metadata verified against the uploaded config.
+configure_file(root/"app/google-services.json")
 # No version bump, signing change, app update, canonical or production deployment.
 for p,text in [(settings,s),(dialog,d),(main,m),(gradle,g)]:write(p,text)
 for name in ("PersonalProgressPolicy.kt","PersonalProgressSync.kt","PersonalProgressAccount.kt"):
