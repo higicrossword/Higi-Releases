@@ -65,14 +65,71 @@ def configure_file(path):
     assert patch(new)==new
     print("PASS: verified Android and Web OAuth clients configured; unrelated Firebase settings preserved")
 
-def verify_generated(root):
-    p=root/"app/build/generated/res/google-services/debug/values/values.xml"
-    if not p.is_file():
-        raise RuntimeError("Google Services Gradle resource file missing")
-    strings={x.attrib.get("name"):x.text for x in ET.parse(p).getroot() if x.tag=="string"}
-    if strings.get("default_web_client_id")!=WEB["client_id"] or strings.get("google_app_id")!=APP_ID:
-        raise RuntimeError("Generated Google OAuth resources do not match Higi Android")
-    print("PASS: generated default_web_client_id and google_app_id match verified Firebase configuration")
+def verify_generated(root, manifest):
+    """Validate actual outputs of :app:processDebugGoogleServices, not a presumed layout."""
+    root=root.resolve()
+    paths=json.loads(manifest.read_text(encoding="utf-8-sig"))
+    if not isinstance(paths,list) or not paths or any(not isinstance(x,str) for x in paths):
+        raise RuntimeError("Google Services task did not report its output paths")
+    found=[]
+    for entry in paths:
+        p=pathlib.Path(entry).resolve()
+        if not p.is_relative_to(root):
+            raise RuntimeError("Google Services task reported an output outside the project")
+        print("Google Services declared output:",p.relative_to(root).as_posix())
+        if p.is_dir():
+            candidates=sorted(p.rglob("*.xml"))
+        elif p.is_file() and p.suffix.lower()==".xml":
+            candidates=[p]
+        else:
+            candidates=[]
+        for file in candidates:
+            resource=ET.parse(file).getroot()
+            if resource.tag!="resources":
+                continue
+            relevant=[(x.attrib.get("name"),x.text) for x in resource
+                      if x.tag=="string" and x.attrib.get("name") in ("default_web_client_id","google_app_id")]
+            if not relevant:
+                continue
+            if len(relevant)!=2 or len(dict(relevant))!=2:
+                raise RuntimeError("Incomplete or duplicate Google OAuth resources")
+            strings=dict(relevant)
+            if strings["default_web_client_id"]!=WEB["client_id"] or strings["google_app_id"]!=APP_ID:
+                raise RuntimeError("Generated Google OAuth resources do not match Higi Android")
+            found.append(file.relative_to(root).as_posix())
+    if not found:
+        raise RuntimeError("No verified Google OAuth resources in declared task outputs")
+    for file in sorted(set(found)):
+        print("PASS: generated default_web_client_id and google_app_id match verified Firebase configuration:",file)
+
+def verify_generated_selftest():
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        root=pathlib.Path(d)
+        output=root/"app/build/generated/res/processDebugGoogleServices"
+        file=output/"values/values.xml"
+        file.parent.mkdir(parents=True)
+        manifest=root/"outputs.json"
+        manifest.write_text(json.dumps([str(output),str(root/"app/build/unused.txt")]),encoding="utf-8")
+        resources=ET.Element("resources")
+        ET.SubElement(resources,"string",name="default_web_client_id").text=WEB["client_id"]
+        ET.SubElement(resources,"string",name="google_app_id").text=APP_ID
+        ET.ElementTree(resources).write(file,encoding="utf-8",xml_declaration=True)
+        verify_generated(root,manifest)
+        resources[0].text="wrong-client"
+        ET.ElementTree(resources).write(file,encoding="utf-8",xml_declaration=True)
+        try:verify_generated(root,manifest)
+        except RuntimeError:pass
+        else:raise AssertionError("Accepted incorrect generated OAuth client")
+        file.unlink()
+        try:verify_generated(root,manifest)
+        except RuntimeError:pass
+        else:raise AssertionError("Accepted missing generated resources")
+        manifest.write_text(json.dumps([str(root.parent)]),encoding="utf-8")
+        try:verify_generated(root,manifest)
+        except RuntimeError:pass
+        else:raise AssertionError("Accepted path outside project")
+    print("PASS: actual-output resource verifier tests (alternate layout, wrong value, missing file, outside project)")
 
 def selftest():
     original={"project_info":{"project_id":PROJECT,"project_number":NUMBER,"firebase_url":"https://higi-8b169-default-rtdb.europe-west1.firebasedatabase.app","other":"preserve"},
@@ -105,7 +162,8 @@ def selftest():
 if __name__=="__main__":
     if sys.argv[1:]==["--self-test"]:
         selftest()
-    elif len(sys.argv)==3 and sys.argv[1]=="--verify-generated":
-        verify_generated(pathlib.Path(sys.argv[2]))
+        verify_generated_selftest()
+    elif len(sys.argv)==4 and sys.argv[1]=="--verify-generated":
+        verify_generated(pathlib.Path(sys.argv[2]),pathlib.Path(sys.argv[3]))
     else:
-        raise SystemExit("Usage: configure_google.py --self-test | --verify-generated PROJECT_ROOT")
+        raise SystemExit("Usage: configure_google.py --self-test | --verify-generated PROJECT_ROOT TASK_OUTPUTS_JSON")

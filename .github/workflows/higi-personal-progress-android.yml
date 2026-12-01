@@ -194,6 +194,17 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'OAuth configuration tests failed' }
           & python (Join-Path $env:GITHUB_WORKSPACE 'cloud-tools/personal-progress/apply.py') "$env:HIGI_ROOT"
           if ($LASTEXITCODE -ne 0) { throw 'Personal progress source integration failed' }
+      - name: Verify exact Google Services generated resources using Gradle task outputs
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Set-Location -LiteralPath $env:HIGI_ROOT
+          $env:HIGI_GOOGLE_OUTPUTS = Join-Path $env:RUNNER_TEMP 'higi-google-task-outputs.json'
+          $init = Join-Path $env:GITHUB_WORKSPACE 'cloud-tools/personal-progress/google-task-outputs.gradle'
+          & gradle --no-daemon --no-configuration-cache -I $init -PhigiDryBuild=false :app:processDebugGoogleServices
+          if ($LASTEXITCODE -ne 0) { throw 'Google Services resource generation failed' }
+          & python (Join-Path $env:GITHUB_WORKSPACE 'cloud-tools/personal-progress/configure_google.py') --verify-generated "$env:HIGI_ROOT" "$env:HIGI_GOOGLE_OUTPUTS"
+          if ($LASTEXITCODE -ne 0) { throw 'Generated OAuth resources failed verification' }
       - name: Compile and run full existing JVM suite plus personal sync policy tests (no release)
         shell: pwsh
         run: |
@@ -201,8 +212,8 @@ jobs:
           Set-Location -LiteralPath $env:HIGI_ROOT
           & gradle --no-daemon -PhigiDryBuild=false testDebugUnitTest assembleDebug
           if ($LASTEXITCODE -ne 0) { throw 'Android compilation or tests failed' }
-          & python (Join-Path $env:GITHUB_WORKSPACE 'cloud-tools/personal-progress/configure_google.py') --verify-generated "$env:HIGI_ROOT"
-          if ($LASTEXITCODE -ne 0) { throw 'Generated OAuth resources failed verification' }
+          & python (Join-Path $env:GITHUB_WORKSPACE 'cloud-tools/personal-progress/configure_google.py') --verify-generated "$env:HIGI_ROOT" (Join-Path $env:RUNNER_TEMP 'higi-google-task-outputs.json')
+          if ($LASTEXITCODE -ne 0) { throw 'Post-build Google OAuth resource verification failed' }
       - name: Preserve test evidence only (no installable release)
         if: always()
         uses: actions/upload-artifact@v4

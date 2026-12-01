@@ -1,0 +1,16 @@
+import groovy.json.JsonOutput
+
+// Read Gradle's declared output files for the existing Google Services task.
+// No project build settings, task outputs, or Firebase configuration are modified.
+gradle.projectsEvaluated {
+    def app = gradle.rootProject.findProject(':app')
+    if (app == null) throw new GradleException('Higi app project missing')
+    def task = app.tasks.named('processDebugGoogleServices').get()
+    def destination = System.getenv('HIGI_GOOGLE_OUTPUTS')
+    if (destination == null || destination.isEmpty()) {
+        throw new GradleException('HIGI_GOOGLE_OUTPUTS is required')
+    }
+    def outputs = task.outputs.files.files.collect { it.canonicalPath }.sort()
+    if (outputs.isEmpty()) throw new GradleException('No declared Google Services task outputs')
+    new File(destination).setText(JsonOutput.toJson(outputs), 'UTF-8')
+}
