@@ -206,19 +206,19 @@ jobs:
           root=pathlib.Path(os.environ["HIGI_ROOT"])
           public=pathlib.Path(os.environ["PUBLIC_ROOT"])
           pattern=re.compile(r"AutoSolutionsImporter|AutoSolutionMatcher|14across\.co\.il|answerSourceUrl",re.I)
-          names=re.compile(r"AutoSolut|14Across|FourteenAcross|AnswerChecking",re.I)
+          names=re.compile(r"^(CompoundClues|CrosswordSession)\.kt$",re.I)
           sensitive=re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----|AIza[0-9A-Za-z_-]{35}|gh[pousr]_[0-9A-Za-z_]{20,}|github_pat_[0-9A-Za-z_]{20,}|GOCSPX-[0-9A-Za-z_-]{12,}|(?i:api[_-]?key|client[_-]?secret|password|access[_-]?token)\s*[:=]\s*\"[^\"]{12,}\"")
           records=[]
           exported=0
           for f in sorted((root/"app"/"src").rglob("*.kt")):
               raw=f.read_bytes()
               s=raw.decode("utf-8",errors="replace")
-              if not pattern.search(s) and not names.search(f.name):
+              if not names.search(f.name):
                   continue
               rel=f.relative_to(root).as_posix()
               old=public/rel
               matches=old.is_file() and old.read_bytes()==raw
-              core=bool(names.search(f.name)) or ("14across.co.il" in s.lower() and len(raw)<80000)
+              core=True
               export=core and matches and len(raw)<=80000 and not sensitive.search(s)
               rec={"path":rel,"bytes":len(raw),"sha256":hashlib.sha256(raw).hexdigest(),"matches_public_v174":matches,"core":core,"public_text_exported":bool(export)}
               records.append(rec)
