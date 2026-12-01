@@ -29,9 +29,9 @@ class PersonalProgressPolicyTest {
     }
     @Test fun scopesAreIsolatedByUidPuzzleAndRevision() {
         val key="a".repeat(64)
-        val s=p.Scope("uid1",key,5)
+        val s=PersonalProgressPolicy.Scope("uid1",key,5)
         assertEquals("userProgress/uid1/$key/5/cells",s.path)
-        assertNotEquals(s.queueKey,p.Scope("uid2",key,5).queueKey)
-        assertNotEquals(s.queueKey,p.Scope("uid1",key,6).queueKey)
+        assertNotEquals(s.queueKey,PersonalProgressPolicy.Scope("uid2",key,5).queueKey)
+        assertNotEquals(s.queueKey,PersonalProgressPolicy.Scope("uid1",key,6).queueKey)
     }
 }

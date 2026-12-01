@@ -34,7 +34,7 @@ internal class PersonalProgressSync(
     private var warned=false
 
     fun activate(next:PersonalProgressPolicy.Scope, gridSignature:String) {
-        if(scope==next && signature==gridSignature && !blocked) return
+        if(scope==next && signature==gridSignature) return
         stop()
         if(!stillEnabled(next))return
         scope=next;signature=gridSignature
@@ -48,7 +48,7 @@ internal class PersonalProgressSync(
             override fun onDataChange(s:DataSnapshot){
                 if(!current(g,next))return
                 connected=s.getValue(Boolean::class.java)==true
-                if(!connected){loaded=false;detachCells();return}
+                if(!connected){loaded=false;blocked=false;warned=false;detachCells();return}
                 if(!checking&&!loaded){
                     checking=true
                     // A legacy/ambiguous physical node or different grid must fail closed.

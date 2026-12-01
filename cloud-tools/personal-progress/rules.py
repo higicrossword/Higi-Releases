@@ -17,7 +17,7 @@ CELL_WRITE = (
     + " && " + PUZZLE + ".child('revision').isNumber()"
     + " && ('' + " + PUZZLE + ".child('revision').val()) === $revision"
     + " && $cellId.matches(/^([0-9]|[1-3][0-9])_([0-9]|[1-3][0-9])$/)"
-    + " && newData.isString() && newData.val().matches(/^[א-ת]$/)"
+    + " && newData.isString() && newData.val().matches(/^[אבגדהוזחטיכלמנסעפצקרשת]$/)"
     + " && (!data.exists() || data.val() === newData.val())"
 )
 BRANCH = {
@@ -28,7 +28,7 @@ BRANCH = {
                 "cells": {
                     "$cellId": {
                         ".write": CELL_WRITE,
-                        ".validate": "newData.isString() && newData.val().matches(/^[א-ת]$/)"
+                        ".validate": "newData.isString() && newData.val().matches(/^[אבגדהוזחטיכלמנסעפצקרשת]$/)"
                     }
                 }
             }

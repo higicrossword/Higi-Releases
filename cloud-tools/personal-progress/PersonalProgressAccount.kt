@@ -28,9 +28,9 @@ internal object PersonalProgressAccount {
     fun addSection(activity:Activity,root:LinearLayout,settings:AppSettings,onChanged:()->Unit){
         val title=TextView(activity).apply{text="חשבון וסנכרון לענן";textSize=18f}
         val status=TextView(activity).apply{textSize=14f}
-        val link=Button(activity).apply{text="חבר חשבון Google";isAllCaps=false}
+        val linkButton=Button(activity).apply{text="חבר חשבון Google";isAllCaps=false}
         val check=CheckBox(activity).apply{text="סנכרן אוטומטית פתרונות נכונים";textSize=16f}
-        root.addView(title);root.addView(status);root.addView(link);root.addView(check)
+        root.addView(title);root.addView(status);root.addView(linkButton);root.addView(check)
         root.addView(TextView(activity).apply{
             text="רק פתרונות מלאים ונכונים מסונכרנים. תשובות חלקיות ושגויות נשמרות במכשיר בלבד. אין צורך בחדר משותף."
             textSize=13f
@@ -38,7 +38,7 @@ internal object PersonalProgressAccount {
         fun render(){
             val user=linkedUser()
             status.text=if(user==null)"לא מחובר לחשבון Google" else "מחובר: ${user.email.orEmpty()}"
-            link.isEnabled=user==null
+            linkButton.isEnabled=user==null
             check.isEnabled=user!=null
             check.setOnCheckedChangeListener(null)
             check.isChecked=user!=null&&settings.personalSyncEnabled
@@ -48,8 +48,8 @@ internal object PersonalProgressAccount {
             }
         }
         render()
-        link.setOnClickListener{
-            link.isEnabled=false;status.text="מתחבר לחשבון Google…"
+        linkButton.setOnClickListener{
+            linkButton.isEnabled=false;status.text="מתחבר לחשבון Google…"
             link(activity){ok,message->
                 render()
                 if(!ok)status.text=message
@@ -106,8 +106,8 @@ internal object PersonalProgressAccount {
         if(existing!=null){request(existing);return}
         // Only this explicit user action may create an initial anonymous identity.
         auth.signInAnonymously().addOnCompleteListener{task->
-            val user=task.result?.user
-            if(!task.isSuccessful||user==null){done(false,"לא ניתן ליצור מזהה משתמש ראשוני.");return@addOnCompleteListener}
+            val user=if(task.isSuccessful)task.result?.user else null
+            if(user==null){done(false,"לא ניתן ליצור מזהה משתמש ראשוני.");return@addOnCompleteListener}
             request(user)
         }
     }
