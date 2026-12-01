@@ -202,72 +202,37 @@ jobs:
           $env:EXPORT_DIR = Join-Path $env:RUNNER_TEMP 'solution-audit'
           New-Item -ItemType Directory -Path $env:EXPORT_DIR -Force | Out-Null
           $script = @'
-          import hashlib, json, os, pathlib, re, zipfile
+          import hashlib, json, os, pathlib, re
           root=pathlib.Path(os.environ["HIGI_ROOT"])
           public=pathlib.Path(os.environ["PUBLIC_ROOT"])
-          dest=pathlib.Path(os.environ["EXPORT_DIR"])
           pattern=re.compile(r"AutoSolutionsImporter|AutoSolutionMatcher|14across\.co\.il|answerSourceUrl",re.I)
-          names=re.compile(r"AutoSolut|14Across|FourteenAcross",re.I)
+          names=re.compile(r"AutoSolut|14Across|FourteenAcross|AnswerChecking",re.I)
+          sensitive=re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----|AIza[0-9A-Za-z_-]{35}|gh[pousr]_[0-9A-Za-z_]{20,}|github_pat_[0-9A-Za-z_]{20,}|GOCSPX-[0-9A-Za-z_-]{12,}|(?i:api[_-]?key|client[_-]?secret|password|access[_-]?token)\s*[:=]\s*\"[^\"]{12,}\"")
           records=[]
-          private_count=0
-          with zipfile.ZipFile(dest/"private.zip","w",compression=zipfile.ZIP_DEFLATED) as z:
-              for f in sorted((root/"app"/"src").rglob("*.kt")):
-                  raw=f.read_bytes()
-                  s=raw.decode("utf-8",errors="replace")
-                  if not pattern.search(s) and not names.search(f.name):
-                      continue
-                  rel=f.relative_to(root).as_posix()
-                  old=public/rel
-                  matches=old.is_file() and old.read_bytes()==raw
-                  core=bool(names.search(f.name)) or ("14across.co.il" in s.lower() and len(raw)<80000)
-                  rec={"path":rel,"bytes":len(raw),"sha256":hashlib.sha256(raw).hexdigest(),"matches_public_v174":matches,"core":core}
-                  records.append(rec)
-                  print("HIGI_SOURCE_META "+json.dumps(rec,ensure_ascii=True))
-                  if core and matches:
-                      print("HIGI_PUBLIC_BEGIN "+rel)
-                      for i,line in enumerate(old.read_text(encoding="utf-8").splitlines(),1):
-                          print("HIGI_PUBLIC_LINE "+str(i)+" "+line)
-                      print("HIGI_PUBLIC_END "+rel)
-                  elif core:
-                      z.writestr(rel,raw)
-                      private_count+=1
-              z.writestr("audit-manifest.json",json.dumps({"version":"0.15.227","files":records},ensure_ascii=True,indent=2))
+          exported=0
+          for f in sorted((root/"app"/"src").rglob("*.kt")):
+              raw=f.read_bytes()
+              s=raw.decode("utf-8",errors="replace")
+              if not pattern.search(s) and not names.search(f.name):
+                  continue
+              rel=f.relative_to(root).as_posix()
+              old=public/rel
+              matches=old.is_file() and old.read_bytes()==raw
+              core=bool(names.search(f.name)) or ("14across.co.il" in s.lower() and len(raw)<80000)
+              export=core and matches and len(raw)<=80000 and not sensitive.search(s)
+              rec={"path":rel,"bytes":len(raw),"sha256":hashlib.sha256(raw).hexdigest(),"matches_public_v174":matches,"core":core,"public_text_exported":bool(export)}
+              records.append(rec)
+              print("HIGI_SOURCE_META "+json.dumps(rec,ensure_ascii=True))
+              if export:
+                  print("HIGI_PUBLIC_BEGIN "+json.dumps(rel,ensure_ascii=True))
+                  for i,line in enumerate(old.read_text(encoding="utf-8").splitlines(),1):
+                      print("HIGI_PUBLIC_LINE "+json.dumps({"n":i,"text":line},ensure_ascii=True))
+                  print("HIGI_PUBLIC_END "+json.dumps(rel,ensure_ascii=True))
+                  exported+=1
           assert records, "No solution-related source files found"
-          (dest/"private_count.txt").write_text(str(private_count),encoding="ascii")
-          print("HIGI_AUDIT_COMPLETE files="+str(len(records))+" private_core="+str(private_count))
+          print("HIGI_AUDIT_COMPLETE "+json.dumps({"version":"0.15.227","files":len(records),"public_files_exported":exported,"changed_core_files":sum(1 for x in records if x["core"] and not x["matches_public_v174"])},ensure_ascii=True))
           '@
           $py = Join-Path $env:EXPORT_DIR 'audit.py'
           [IO.File]::WriteAllText($py,$script,[Text.Encoding]::UTF8)
-          & python $py
+          & python -X utf8 $py
           if ($LASTEXITCODE -ne 0) { throw 'Solution audit failed' }
-          if ((Get-Content -LiteralPath (Join-Path $env:EXPORT_DIR 'private_count.txt') -Raw).Trim() -eq '0') {
-            Remove-Item -LiteralPath (Join-Path $env:EXPORT_DIR 'private.zip') -Force
-            Write-Host 'HIGI_PUBLIC_CORE_ONLY'
-            exit 0
-          }
-          # Encrypt only nonpublic core source before it leaves the runner.
-          $plainPath = Join-Path $env:EXPORT_DIR 'private.zip'
-          $key = [Security.Cryptography.RandomNumberGenerator]::GetBytes(32)
-          $nonce = [Security.Cryptography.RandomNumberGenerator]::GetBytes(12)
-          $tag = [byte[]]::new(16)
-          $plain = [IO.File]::ReadAllBytes($plainPath)
-          $cipher = [byte[]]::new($plain.Length)
-          $rsa = [Security.Cryptography.RSA]::Create()
-          $par = [Security.Cryptography.RSAParameters]::new()
-          $par.Modulus = [Convert]::FromBase64String('shLjZ75aEQ6ldDS8RLSYw30MRZmU00TS4ZUlt6TRG0Egqd4E7ANnCVbs1kUC7+ahQczWPyRn8yffW32FdVeB9IKuLRyrlsBjvUs7+M0XADRFcjwo1HvF9RdFgKFLmHoLGwawwePdqOCGjQ6xNDMq/ANCZnEplqvs9e2heIw8FhSubUG1H3pb+QHxj9s3WlHNwLxUQ0DhBuf74uZQDDgUY210jtfVdcrXJqBEYvgRzr90KhVRBYt3Hiec522nhJdkZNq+LavQIa+Pa0fJE5+TPSqmMZFu0ea5x4O4H5kZe8lq8TxzDZrjm+jm+klavF8YUtTt6QgUJBuyQCt/2OrAuuv0WwJJGoxj7BvDJ204xim0tsrkDxvzut0EXJ4kiZIv4p819/DNiU2c03Y+qNVcdUDhGngo60kYamLjuvkdrNsekk1cO37N23WFQjY0eEMnaSLjytgxgIkptpz/KWEGS4UWVSIBRRGOpIj3T5wLNFtmVLabUEUFY0GMDLuLFflr')
-          $par.Exponent = [Convert]::FromBase64String('AQAB')
-          $rsa.ImportParameters($par)
-          $wrapped = $rsa.Encrypt($key,[Security.Cryptography.RSAEncryptionPadding]::OaepSHA256)
-          $aes = [Security.Cryptography.AesGcm]::new($key,16)
-          $aes.Encrypt($nonce,$plain,$cipher,$tag)
-          Write-Host ('HIGI_ENCRYPTED_KEY ' + [Convert]::ToBase64String($wrapped))
-          Write-Host ('HIGI_ENCRYPTED_NONCE ' + [Convert]::ToBase64String($nonce))
-          Write-Host ('HIGI_ENCRYPTED_TAG ' + [Convert]::ToBase64String($tag))
-          $b64 = [Convert]::ToBase64String($cipher)
-          for ($i=0; $i -lt $b64.Length; $i+=2048) {
-            Write-Host ('HIGI_CIPHER ' + $i + ' ' + $b64.Substring($i,[Math]::Min(2048,$b64.Length-$i)))
-          }
-          Write-Host ('HIGI_CIPHER_LENGTH ' + $b64.Length)
-          Remove-Item -LiteralPath $plainPath -Force
-          $aes.Dispose()
-          $rsa.Dispose()
