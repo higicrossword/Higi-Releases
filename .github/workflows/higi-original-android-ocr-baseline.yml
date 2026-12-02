@@ -1,4 +1,4 @@
-name: Higi original Android OCR - offline baseline instrumentation
+name: Higi original Android OCR - two verified real pages
 on:
   push:
     branches: ['qa/cloud-ocr-portability-20261202']
@@ -301,6 +301,12 @@ jobs:
           curl --silent --show-error --fail --location --max-time 45 --output /dev/null \
             'https://maven-central.storage-download.googleapis.com/maven2/org/jetbrains/kotlin/kotlin-reflect/2.0.20/kotlin-reflect-2.0.20.pom'
           echo "QA_MAVEN_MIRROR_PREFLIGHT_OK"
+      - name: Prepare verified real-page fixtures in disposable source
+        shell: bash
+        run: |
+          set -euo pipefail
+          python "$GITHUB_WORKSPACE/cloud-tools/native-android-qa/prepare-fixtures.py" "$HIGI_ROOT"
+          bash -n "$GITHUB_WORKSPACE/cloud-tools/native-android-qa/run-real-pages.sh"
       - name: Compile disposable debug app and existing instrumentation tests
         shell: bash
         run: |
@@ -325,88 +331,7 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-higi-kvm.rules >/dev/null
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-      - name: Prepare bounded instrumentation runner and report fixture requirements
-        shell: bash
-        run: |
-          set -euo pipefail
-          python - "$HIGI_ROOT" <<'PY'
-          from pathlib import Path
-          import re,sys
-          p=Path(sys.argv[1])/'app/src/androidTest/java/com/example/hebrewcrossword/DekelReviewIntegrationWipTest.kt'
-          s=p.read_text(encoding='utf-8')
-          print('QA_TEST_USES_DRY_BUILD_FLAG', 'HIGI_DRY_BUILD' in s)
-          print('QA_TEST_USES_INSTRUMENTATION_ARGS', 'getArguments(' in s)
-          print('QA_TEST_USES_EXTERNAL_STORAGE', 'getExternalFilesDir(' in s or '/sdcard/' in s)
-          print('QA_TEST_USES_ASSETS', '.assets' in s)
-          for k in sorted(set(re.findall(r'getString\(\s*"([A-Za-z0-9_.-]+)"',s))):
-              print('QA_TEST_ARGUMENT_KEY',k)
-          for k in sorted(set(re.findall(r'\.open\(\s*"([A-Za-z0-9_./-]+)"',s))):
-              print('QA_TEST_ASSET_PATH',k)
-          PY
-          cat > "$RUNNER_TEMP/run-offline-ocr-test.sh" <<'SH'
-          #!/usr/bin/env bash
-          set -euo pipefail
-          adb shell svc wifi disable
-          adb shell svc data disable
-          adb install -t "$HIGI_ROOT/app/build/outputs/apk/debug/app-debug.apk"
-          adb install -t "$HIGI_ROOT/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk"
-          adb shell pm list instrumentation
-          adb shell pm clear com.example.hebrewcrossword
-          adb logcat -c
-          log="$RUNNER_TEMP/android-ocr-baseline.txt"
-          status=0
-          timeout --signal=TERM --kill-after=10s 240s \
-            adb shell am instrument -w -r \
-              -e class com.example.hebrewcrossword.DekelReviewIntegrationWipTest \
-              com.example.hebrewcrossword.test/androidx.test.runner.AndroidJUnitRunner \
-              > "$log" 2>&1 || status=$?
-          echo "QA_INSTRUMENT_EXIT=$status"
-          # A public repository must not log clue text, source bytes, or credentials.
-          # Preserve the actual exception type, safe stack frames, and runner codes.
-          python - "$log" <<'PY'
-          import re,sys
-          from pathlib import Path
-          lines=Path(sys.argv[1]).read_text(encoding='utf-8',errors='replace').splitlines()
-          for line in lines:
-              t=line.strip()
-              if re.fullmatch(r'OK \(\d+ tests?\)|Tests run: \d+, Failures: \d+|FAILURES!!!|INSTRUMENTATION_(?:STATUS_CODE|CODE): -?\d+|INSTRUMENTATION_STATUS: (?:class|test)=[\w.$]+',t):
-                  print(t)
-              for error in re.findall(r'(?<![\w.])(?:[A-Za-z_$][\w$]*\.)*(?:[A-Za-z_$][\w$]*(?:Exception|Error)|Throwable)(?=[:\s]|$)',t):
-                  print('QA_EXCEPTION_TYPE',error)
-              if re.fullmatch(r'at [\w.$<>]+\([\w.$]+(?::\d+)?\)',t):
-                  print('QA_STACK',t)
-              for flag in ('INSTRUMENTATION_FAILED','INSTRUMENTATION_ABORTED','Process crashed','Unable to find instrumentation info'):
-                  if flag in t: print('QA_RUNNER_FAILURE',flag)
-          PY
-          if [ "$status" -ne 0 ] || ! grep -Eq '^OK \([1-9][0-9]* tests?\)\r?        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 34
-          arch: x86_64
-          disable-linux-hw-accel: false
-          emulator-options: -no-snapshot -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -camera-front none
-          disable-animations: true
-          emulator-boot-timeout: 420
-          script: |
-            adb shell svc wifi disable
-            adb shell svc data disable
-            adb install "$HIGI_ROOT/app/build/outputs/apk/debug/app-debug.apk"
-            adb install "$HIGI_ROOT/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk"
-            bash -c 'set -euo pipefail; adb shell am instrument -w -r -e class com.example.hebrewcrossword.DekelReviewIntegrationWipTest com.example.hebrewcrossword.test/androidx.test.runner.AndroidJUnitRunner > "$RUNNER_TEMP/android-ocr-baseline.txt"; grep -E "OK \\([1-9][0-9]* tests?\\)" "$RUNNER_TEMP/android-ocr-baseline.txt"; ! grep -E "FAILURES!!!|INSTRUMENTATION_FAILED|INSTRUMENTATION_ABORTED|Process crashed" "$RUNNER_TEMP/android-ocr-baseline.txt"'
-      - name: Remove disposable source and test output (no uploads)
-        if: always()
-        shell: bash
-        run: |
-          rm -rf "$RUNNER_TEMP/higi-source" "$RUNNER_TEMP/higi-extracted" "$RUNNER_TEMP/android-ocr-baseline.txt"
- "$log" || grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|INSTRUMENTATION_ABORTED|Process crashed' "$log"; then
-            # Also print only JVM exception classes from fatal Android logs.
-            adb logcat -d -s AndroidRuntime:E | python -c 'import re,sys; print("\n".join("QA_ANDROID_FATAL "+x for x in sorted(set(re.findall(r"(?:[\w$]+\.)+[\w$]+(?:Exception|Error)\b",sys.stdin.read())))))' || true
-            echo 'QA_INSTRUMENTATION_FAILED'
-            exit 1
-          fi
-          echo 'QA_INSTRUMENTATION_PASSED'
-          SH
-          chmod +x "$RUNNER_TEMP/run-offline-ocr-test.sh"
-      - name: Run original existing Dekel Android tests offline
+      - name: Run original Android OCR on both verified real pages
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 34
@@ -415,7 +340,7 @@ jobs:
           emulator-options: -no-snapshot -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -camera-front none
           disable-animations: true
           emulator-boot-timeout: 420
-          script: bash "$RUNNER_TEMP/run-offline-ocr-test.sh"
+          script: bash "$GITHUB_WORKSPACE/cloud-tools/native-android-qa/run-real-pages.sh"
       - name: Remove disposable source and test output (no uploads)
         if: always()
         shell: bash
