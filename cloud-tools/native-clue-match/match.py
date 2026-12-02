@@ -296,6 +296,134 @@ def merge_lane_candidates(best,comparisons,expected):
         print("MERGE_ACCEPTED_FOR_REVIEW",key,tag,"support",support,"of",len(options))
     return selected
 
+def gap_recovery(words,expected,key,selected,bounds,gray=None,tag=""):
+    """Review-only recovery when OCR missed the printed marker.
+    Require EXACT canonical word sequence + enumeration + immediate
+    independently identified neighbours in the same printed lane.
+    Never infer a missing clue at a column edge or across another missing clue.
+    """
+    keys=sorted(expected,key=lambda k:int(k.split("_")[1]))
+    i=keys.index(key)
+    if i==0 or i==len(keys)-1:return None
+    prev,nxt=selected.get(keys[i-1]),selected.get(keys[i+1])
+    if not prev or not nxt:return None
+    if any(not v["printedMarker"] or v["score"]!=1 for v in (prev,nxt)):return None
+    pbox=prev["boxes"][-1];nbox=nxt["boxes"][0]
+    used=[b for v in selected.values() for b in v["boxes"]]
+    rows=rows_of(words)
+    def after(w,b):
+        if b[1]<=w.mid<b[3]:return w.box[2]<=b[0]
+        return w.mid>=b[3]
+    def before(w,b):
+        if b[1]<=w.mid<b[3]:return w.box[0]>=b[2]
+        return w.mid<b[1]
+    own=[w for row in rows for w in row
+         if after(w,pbox) and before(w,nbox)
+         and not any(overlap(w.box,b)>0 for b in used)]
+    wanted_len,wanted=expected[key]
+    number=int(key.split("_")[1])
+    if len(wanted)<3 or len(own)<3 or len(own)>40:return None
+    # Enumeration must terminate the actual gap, with at most two
+    # punctuation-only trailing tokens. Permit split OCR enumerations.
+    def punct(w):return bool(re.fullmatch(r"[;:,.!?\"'״׳]+",norm(w.text)))
+    end=len(own)
+    while end>0 and len(own)-end<2 and punct(own[end-1]):end-=1
+    enums=[]
+    for count in (1,2,3):
+        if end<=count:continue
+        part=own[end-count:end]
+        if max(w.mid for w in part)-min(w.mid for w in part)>max(3,statistics.median(w.box[3]-w.box[1] for w in part)*.6):continue
+        n=length("".join(w.text for w in part))
+        if n is None:n=length("".join(w.text for w in reversed(part)))
+        if n==wanted_len:enums.append(end-count)
+    if len(enums)!=1:
+        print("GAP_REVIEW",key,tag,"tokens",len(own),"validTerminalEnumerations",len(enums))
+        return None
+    enum_start=enums[0];body=own[:enum_start]
+    # Do not absorb a real marker of any other clue.
+    for w in body:
+        m=start(w.text) or bare(w.text)
+        if m is not None and m!=number:return None
+    typ=max(4,statistics.median(w.box[3]-w.box[1] for w in body))
+    def prefix_like(w):
+        s=norm(w.text)
+        d=re.findall(r"[0-9]+",s)
+        if d and (len(d)!=1 or int(d[0])!=number):return False
+        # Short OCR artefacts representing the number, never a full word.
+        return len(re.findall("[א-ת]",s))<=2 and len(s)<=5 and w.box[2]-w.box[0]<=2.5*typ
+    matches=[]
+    best_lcs=0
+    for skip in range(min(2,len(body)-1)+1):
+        prefix=body[:skip]
+        if not all(prefix_like(w) for w in prefix):continue
+        text=body[skip:]
+        actual=tuple(h for w in text for h in fingerprints(w.text))
+        best_lcs=max(best_lcs,lcs(wanted,actual))
+        if actual==wanted:
+            if prefix and any(abs(w.mid-text[0].mid)>typ*.65 for w in prefix):continue
+            matches.append(skip)
+    if not matches:
+        print("GAP_REVIEW",key,tag,"tokens",len(own),"matchedWords",best_lcs,"expectedWords",len(wanted),"enumOK",True)
+        return None
+    # Punctuation-only leading tokens may produce several equivalent
+    # matches; all use the SAME complete physical gap, so keep them.
+    skip=max(matches)
+    # Build rectangles from all tokens, including a misread marker.
+    others=[w for w in words if w not in own]
+    boxes=geometry(own,others,bounds,rows)
+    if not boxes:return None
+    # If the number was completely absent from OCR, inspect actual ink
+    # immediately to the right of the first text fragment. Extend only
+    # within the gap; never invent a marker rectangle.
+    first=body[0]
+    leading_number=bool(re.match(r"^\W*"+str(number)+r"(?![0-9])",norm(first.text)))
+    marker_ink=skip>0 or leading_number
+    if not marker_ink and gray is not None:
+        l,t,r,b=boxes[0]
+        cap=min(bounds[2],r+max(8,round(2.7*typ)))
+        if pbox[1] <= (t+b)/2 < pbox[3]:
+            cap=min(cap,pbox[0])
+        if cap>r:
+            strip=gray[t:b,r:cap]<150
+            cols=np.flatnonzero(strip.any(axis=0))
+            if len(cols) and int(cols[0])<=max(3,round(.8*typ)) and int(cols[-1])<cap-r-1:
+                extended=(l,t,min(cap,r+int(cols[-1])+3),b)
+                if not any(overlap(extended,z)>0 for z in used) and not any(overlap(extended,w.box)>0 for w in others):
+                    boxes[0]=extended
+                    marker_ink=True
+    if not marker_ink:
+        print("GAP_REVIEW",key,tag,"exactTextButMarkerInkUnresolved")
+        return None
+    if any(overlap(b,z)>0 for b in boxes for z in used):return None
+    if any(overlap(a,b)>0 for j,a in enumerate(boxes) for b in boxes[j+1:]):return None
+    print("GAP_EXACT_CANDIDATE",key,tag,"markerRecovered",True,"rows",len(boxes))
+    return {"boxes":boxes,"score":1,"printedMarker":False,"inferredMarker":True,
+            "evidence":"exact-text-enumeration-between-printed-neighbours"}
+
+def recover_unread_markers(passes,expected,selected,bounds,gray,comparisons):
+    # OCR passes are distinct preprocessing/segmentation attempts, not
+    # independent human verification. Demand consensus and retain REVIEW_ONLY.
+    best=dict(selected)
+    for key in sorted(set(expected)-set(selected)):
+        candidates=[]
+        for tag,words in passes:
+            item=gap_recovery(words,expected,key,selected,bounds,gray,tag)
+            if item:candidates.append(("gap-"+tag,item))
+        if len(candidates)<2:continue
+        ranked=[]
+        for idx,(tag,item) in enumerate(candidates):
+            support=sum(rect_iou(item["boxes"],v["boxes"])>=.80 for _,v in candidates)
+            ranked.append((support,-idx,tag,item))
+        support,_,tag,item=max(ranked,key=lambda x:x[:2])
+        if support<2 or support!=len(candidates):
+            print("GAP_WITHHELD",key,"ambiguous geometry",support,"of",len(candidates))
+            continue
+        comparisons[key].extend(candidates)
+        best=merge_lane_candidates(best,{key:candidates},expected)
+        if key in best:
+            print("GAP_RECOVERED_FOR_VISUAL_REVIEW",key,"support",support)
+    return best
+
 def review_manifest(page,candidates,comparisons,expected,lanes,source_sha=SOURCE_SHA):
     """Export coordinates and review statistics ONLY. No text or images."""
     w,h=page.size
@@ -322,6 +450,7 @@ def review_manifest(page,candidates,comparisons,expected,lanes,source_sha=SOURCE
                 "top":int(tile[0,:].sum()),"bottom":int(tile[-1,:].sum())
             })
         records[key]={"boxes":boxes,"score":chosen["score"],"printedMarker":chosen["printedMarker"],
+                      "inferredMarker":chosen.get("inferredMarker",False),"evidence":chosen.get("evidence","printed-marker-and-text"),
                       "chosenPass":chosen["chosenPass"],"agreements":agreement,
                       "agreeingPasses":sum(a["iou"]>=.80 for a in agreement),
                       "edgeInk":edge}
@@ -392,7 +521,26 @@ def selftest():
     row2=[Word("ב",(25,19,55,31),95)]
     assert geometry(row1+row2,[],bounds,[row1,row2])==[(10,10,55,31)]
     assert geometry(row1+row2,[Word("זר",(40,10,49,17),95)],bounds,[row1,row2]) is None
-    print("PASS canonical matcher: original tests, complementary scans, same-clue geometry and foreign-token rejection")
+    # Isolated missing marker: only exact whole-gap matching is allowed.
+    gap_expected={"H_1":(3,fingerprints("שלום עולם טוב")),
+                  "H_2":(4,fingerprints("עולם חדש מאד")),
+                  "H_3":(5,fingerprints("מילה נוספת כאן"))}
+    adjacent={"H_1":{"boxes":[(100,10,290,25)],"score":1,"printedMarker":True,"chosenPass":"page"},
+              "H_3":{"boxes":[(100,75,290,90)],"score":1,"printedMarker":True,"chosenPass":"page"}}
+    gap_words=[w("וו.",270,40),w("עולם",245,40),w("חדש",220,40),w("מאד",195,40),w("(4)",170,40)]
+    assert gap_recovery(gap_words,gap_expected,"H_2",adjacent,bounds)["inferredMarker"]
+    assert gap_recovery(gap_words,gap_expected,"H_2",{"H_1":adjacent["H_1"]},bounds) is None
+    assert gap_recovery(gap_words[:-1]+[w("(5)",170,40)],gap_expected,"H_2",adjacent,bounds) is None
+    assert gap_recovery(gap_words[:2]+[w("שגיאה",220,40)]+gap_words[3:],gap_expected,"H_2",adjacent,bounds) is None
+    assert gap_recovery([w("7.",270,40)]+gap_words[1:],gap_expected,"H_2",adjacent,bounds) is None
+    # A marker entirely missing from OCR needs actual unclaimed image ink.
+    g=np.full((90,300),255,np.uint8);g[44:50,271:282]=0
+    assert gap_recovery(gap_words[1:],gap_expected,"H_2",adjacent,bounds,g)["inferredMarker"]
+    assert gap_recovery(gap_words[1:],gap_expected,"H_2",adjacent,bounds,np.full_like(g,255)) is None
+    comp={k:[] for k in gap_expected}
+    assert len(recover_unread_markers([("one",gap_words)],gap_expected,adjacent,bounds,g,comp))==2
+    assert len(recover_unread_markers([("one",gap_words),("two",gap_words)],gap_expected,adjacent,bounds,g,comp))==3
+    print("PASS canonical matcher: prior tests and exact gap recovery, neighbour/length/text/foreign marker rejection, observed ink and consensus")
 
 def diagnose_missing(words,expected,key,bounds,tag):
     # Do not log any clue text, source pixels or answers. Record marker and
@@ -479,6 +627,8 @@ def main(work,probe_path,fixture,source_sha=SOURCE_SHA):
                 for key,item in candidate.items():
                     comparisons[key].append((tag,item))
                 best=merge_lane_candidates(best,comparisons,exp)
+            if len(best)<len(exp):
+                best=recover_unread_markers(passes,exp,best,bounds,np.asarray(page.convert("L")),comparisons)
             for key in sorted(set(exp)-set(best)):
                 for tag,words in passes:
                     diagnose_missing(words,exp,key,bounds,tag)
