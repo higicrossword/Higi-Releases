@@ -1,0 +1,240 @@
+#!/usr/bin/env python3
+"""Read-only Dekel pilot: find printed clue text, not the crossword grid.
+Reuse the exact Hebrew OCR model. QA-only: no automatic canonical promotion.
+"""
+import hashlib, importlib.util, json, math, re, statistics, sys, time
+from dataclasses import dataclass
+from pathlib import Path
+from PIL import Image, ImageDraw
+import numpy as np
+
+SOURCE_SHA="ac283d5e0a92ad93d51ef72dba3872833306574b9c1274ba26844213d4c7e640"
+# Match normalized Hebrew words (no need to publish the original canonical text).
+FINALS=str.maketrans("ךםןףץ","כמנפצ")
+BIDI=re.compile(r"[\u200e\u200f\u202a-\u202e\u2066-\u2069]")
+MARKER=re.compile(r"^(?:([1-9][0-9]?)\s*[.:]|[.:]\s*([1-9][0-9]?))$")
+ENUM=re.compile(r"^[;:,.]*\(([1-9][0-9]?(?:\s*[,，]\s*[1-9][0-9]?){0,3})\)[;:,.]*$")
+def fingerprints(text):
+    return tuple(hashlib.sha256(w.encode()).hexdigest()[:12] for w in re.findall("[א-ת]+",text.translate(FINALS)))
+def norm(text):return BIDI.sub("",text).strip()
+def start(text):
+    m=MARKER.fullmatch(norm(text))
+    return int(m[1] or m[2]) if m else None
+def bare(text):
+    m=re.fullmatch("[1-9][0-9]?",norm(text))
+    return int(m[0]) if m else None
+def length(text):
+    m=ENUM.fullmatch(norm(text))
+    if not m:return None
+    return sum(int(x) for x in re.split("[,，]",m[1]))
+def lcs(a,b):
+    prev=[0]*(len(b)+1)
+    for x in a:
+        row=[0]
+        for i,y in enumerate(b):
+            row.append(prev[i]+1 if x==y else max(row[-1],prev[i+1]))
+        prev=row
+    return prev[-1]
+
+@dataclass(frozen=True)
+class Word:
+    text:str
+    box:tuple
+    conf:float
+    @property
+    def mid(self):return (self.box[1]+self.box[3])/2
+    @property
+    def cx(self):return (self.box[0]+self.box[2])/2
+
+def rows_of(words):
+    if not words:return []
+    typ=statistics.median(w.box[3]-w.box[1] for w in words)
+    rows=[]
+    for w in sorted(words,key=lambda w:w.mid):
+        if rows and abs(w.mid-statistics.mean(v.mid for v in rows[-1]))<=max(2,typ*.52):
+            rows[-1].append(w)
+        else:rows.append([w])
+    return [sorted(row,key=lambda w:-w.cx) for row in rows]
+
+def overlap(a,b):
+    return max(0,min(a[2],b[2])-max(a[0],b[0]))*max(0,min(a[3],b[3])-max(a[1],b[1]))
+def geometry(own,other,bounds,physical_rows):
+    boxes=[]
+    for row in physical_rows:
+        part=[w for w in row if w in own]
+        if not part:continue
+        l=min(w.box[0] for w in part);r=max(w.box[2] for w in part)
+        t=min(w.box[1] for w in part);b=max(w.box[3] for w in part)
+        box=(max(bounds[0],l-2),max(bounds[1],t-2),min(bounds[2],r+2),min(bounds[3],b+2))
+        # Trim padding without clipping any owned token; reject if foreign ink boxes overlap.
+        if any(overlap(box,w.box)>0 for w in other):
+            box=(l,t,r,b)
+        if any(overlap(box,w.box)>0 for w in other):return None
+        boxes.append(box)
+    return boxes if 1<=len(boxes)<=5 else None
+
+def match_lane(words,expected,bounds):
+    """Allow only unique number + terminal enumeration + ordered canonical text match.
+    Bare digits require exact text alignment (not an inferred number).
+    """
+    rows=rows_of(words);ordered=[w for row in rows for w in row]
+    candidates={}
+    for key,(want_len,want) in expected.items():
+        number=int(key.split("_")[1])
+        hits=[]
+        for i,w in enumerate(ordered):
+            marker=start(w.text)
+            is_bare=marker is None and bare(w.text)==number
+            if marker!=number and not is_bare:continue
+            if w.conf<15:continue
+            for j in range(i+2,min(len(ordered),i+38)):
+                token=ordered[j]
+                # Also accept a physical pair of adjacent OCR tokens making one enumeration.
+                end=j
+                n=length(token.text)
+                if n is None and j+1<len(ordered) and abs(token.mid-ordered[j+1].mid)<=max(3,(token.box[3]-token.box[1])*.6):
+                    n=length(token.text+ordered[j+1].text)
+                    if n is None:n=length(ordered[j+1].text+token.text)
+                    if n is not None:end=j+1
+                if n is None:continue
+                # The first printed enumeration bounds the clue, even if wrong.
+                if n!=want_len:break
+                body=ordered[i+1:j]
+                if any(start(v.text) is not None or bare(v.text) is not None for v in body):break
+                actual=tuple(h for v in body for h in fingerprints(v.text))
+                common=lcs(want,actual)
+                required=len(want) if len(want)<=3 or is_bare else math.ceil(.75*len(want))
+                if common<required or not actual or common/len(actual)<.75:break
+                # Protect against misassignment of same number in the other direction.
+                competitors=[lcs(other,actual)/max(len(other),len(actual),1)
+                             for k,(_,other) in expected.items() if k!=key]
+                score=common/max(len(want),len(actual),1)
+                if competitors and score-max(competitors)<.18:break
+                own=ordered[i:end+1]
+                boxes=geometry(own,ordered[:i]+ordered[end+1:],bounds,rows)
+                if boxes:
+                    hits.append((i,end,boxes,round(score,3),not is_bare))
+                break
+        if len(hits)==1:candidates[key]=hits[0]
+    # Strict physical order and no overlapping crops; withhold conflicting pairs.
+    bad=set()
+    items=sorted(candidates.items(),key=lambda kv:int(kv[0].split("_")[1]))
+    for i,(k,a) in enumerate(items):
+        for kk,b in items[i+1:]:
+            if a[1]>=b[0] or any(overlap(x,y)>0 for x in a[2] for y in b[2]):bad.update((k,kk))
+    return {k:{"boxes":a[2],"score":a[3],"printedMarker":a[4]} for k,a in items if k not in bad}
+
+def split_text_columns(page,words,expected):
+    """Pilot layout only: discover text column separators from measured ink.
+    No grid topology, grid size, crossword cell positions or grid mask used.
+    """
+    gray=np.asarray(page.convert("L"))
+    h,w=gray.shape
+    dark=gray<150
+    # The physical vertical rule between text columns is part of this series layout.
+    # Restrict search to a broad profile zone; require measured rule, never invent it.
+    col=dark.mean(axis=0)
+    def rule_groups(x0,x1,minimum):
+        inds=np.flatnonzero(col[x0:x1]>=minimum)+x0
+        return np.split(inds,np.flatnonzero(np.diff(inds)>1)+1) if len(inds) else []
+    middle=rule_groups(int(w*.25),int(w*.40),.55)
+    middle=[g for g in middle if 1<=len(g)<=max(7,w//100)]
+    if not middle:raise ValueError("No measured separator between printed text columns")
+    g=max(middle,key=lambda x:max(col[x]))
+    divider=int(round(float(np.median(g))))
+    # Find the right edge of printed text from its canonical Hebrew token evidence.
+    hset={x for key,(_,hs) in expected.items() if key.startswith("H_") for x in hs}
+    vset={x for key,(_,hs) in expected.items() if key.startswith("V_") for x in hs}
+    hwords=[v for v in words if v.cx>divider and set(fingerprints(v.text))&hset]
+    vwords=[v for v in words if v.cx<divider and set(fingerprints(v.text))&vset]
+    if len(hwords)<6 or len(vwords)<6:raise ValueError("Insufficient canonical text evidence for both directions")
+    # Use the next actual long printed separator right of known across text.
+    # This merely limits the text OCR rectangle. It does not reconstruct a grid.
+    minright=max(v.box[2] for v in hwords)
+    right_groups=rule_groups(minright,min(w,int(w*.90)),.55)
+    right_groups=[x for x in right_groups if 1<=len(x)<=max(7,w//100)]
+    if right_groups:
+        right=int(right_groups[0][0])-1
+    else:
+        # Fallback: leave the entire right remainder for text matching rather
+        # than fabricating a grid boundary. Foreign tokens can cause rejection.
+        right=w
+    left=int(g[0])-1;across_left=int(g[-1])+2
+    if not (left>50 and right-across_left>50):raise ValueError("Invalid text columns")
+    print("TEXT_COLUMN_BOUNDS",{"V":[0,0,left,h],"H":[across_left,0,right,h],
+                                "across_text_hits":len(hwords),"down_text_hits":len(vwords)})
+    return {"V":(0,0,left,h),"H":(across_left,0,right,h)}
+
+def read_expected(path):
+    out={}
+    for line in path.read_text().splitlines():
+        if not line.strip():continue
+        key,n,hs=line.split()
+        if key in out or not re.fullmatch("[HV]_[1-9][0-9]?",key):raise ValueError("Invalid key")
+        out[key]=(int(n),tuple(hs.split(",")))
+    assert len(out)==16
+    return out
+
+def from_result(d,x=0,y=0,sx=1,sy=1):
+    words=[]
+    for v in d["words"]:
+        l,t,r,b=v["pixelBox"]
+        box=(round(l/sx)+x,round(t/sy)+y,round(r/sx)+x,round(b/sy)+y)
+        if box[2]>box[0] and box[3]>box[1]:
+            words.append(Word(v["text"],box,v["confidence"]))
+    return words
+
+def selftest():
+    a,b="שלום עולם טוב","עולם חדש מאד"
+    expected={"H_1":(3,fingerprints(a)),"H_2":(5,fingerprints(b))}
+    def w(t,x,y):return Word(t,(x,y,x+19,y+13),95)
+    words=[w("1.",270,10),w("שלום",245,10),w("עולם",220,10),w("טוב",195,10),w("(3)",170,10),
+           w("2.",270,40),w("עולם",245,40),w("חדש",220,40),w("מאד",195,40),w("(5)",170,40)]
+    bounds=(0,0,300,90)
+    assert len(match_lane(words,expected,bounds))==2
+    assert "H_1" not in match_lane(words[1:],expected,bounds)
+    bad=words.copy();bad[4]=w("(4)",170,10)
+    assert "H_1" not in match_lane(bad,expected,bounds)
+    bad=words.copy();bad[1]=w("שגיאה",245,10)
+    assert "H_1" not in match_lane(bad,expected,bounds)
+    bad=words.copy();bad.extend([w("1.",270,65),w("שלום",245,65),w("עולם",220,65),w("טוב",195,65),w("(3)",170,65)])
+    assert "H_1" not in match_lane(bad,expected,bounds)
+    print("PASS canonical matcher: two correct clues, missing marker, wrong enumeration, wrong wording, duplicate clue")
+
+def main(work,probe_path,fixture):
+    work,probe_path,fixture=map(Path,(work,probe_path,fixture))
+    selftest()
+    source=work/"source.jpg"
+    assert hashlib.sha256(source.read_bytes()).hexdigest()==SOURCE_SHA
+    expected=read_expected(fixture)
+    spec=importlib.util.spec_from_file_location("native_probe",probe_path)
+    probe=importlib.util.module_from_spec(spec);spec.loader.exec_module(probe)
+    with Image.open(source) as im:page=im.convert("RGB")
+    page_words=from_result(json.loads((work/"result.json").read_text()))
+    lanes=split_text_columns(page,page_words,expected)
+    all_candidates={};start_time=time.monotonic()
+    for direction,bounds in lanes.items():
+        exp={k:v for k,v in expected.items() if k.startswith(direction+"_")}
+        l,t,r,b=bounds
+        region=page.crop(bounds)
+        passes=[("page",[v for v in page_words if l<=v.box[0] and v.box[2]<=r])]
+        best={}
+        for tag,psm,scale in [("27-6",6,2.7),("20-6",6,2.0),("35-6",6,3.5),("27-11",11,2.7)]:
+            scaled=region.resize((round(region.width*scale),round(region.height*scale)),Image.Resampling.BILINEAR)
+            p=work/f"{direction}-{tag}.png";scaled.save(p)
+            data=probe.recognize(p,work/"tessdata",work/f"{direction}-{tag}.json",psm,True)
+            passes.append((tag,from_result(data,l,t,scaled.width/region.width,scaled.height/region.height)))
+        for tag,words in passes:
+            candidate=match_lane(words,exp,bounds)
+            print("MATCH_PASS",direction,tag,len(candidate),"/",len(exp),"keys",sorted(candidate))
+            if len(candidate)>len(best):best=candidate
+        all_candidates.update(best)
+    # No original image, clue text, or coordinate artifact is published.
+    out={"status":"QA_PROPOSALS_ONLY","sourceSha256":SOURCE_SHA,"expected":len(expected),
+         "matched":len(all_candidates),"crops":all_candidates}
+    (work/"matched.json").write_text(json.dumps(out,indent=2),encoding="utf-8")
+    print("CANONICAL_TEXT_MATCH_RESULT",len(all_candidates),"/16", "missing",sorted(set(expected)-set(all_candidates)),
+          "elapsed_ms",round((time.monotonic()-start_time)*1000),"no grid detection; review only; no cloud writes")
+    if len(all_candidates)!=16:raise SystemExit("Incomplete candidate coverage; never publish")
+if __name__=="__main__":
+    main(*sys.argv[1:])
