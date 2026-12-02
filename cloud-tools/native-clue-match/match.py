@@ -165,6 +165,70 @@ def split_text_columns(page,words,expected):
                                 "across_text_hits":len(hwords),"down_text_hits":len(vwords)})
     return {"V":(0,0,left,h),"H":(across_left,0,right,h)}
 
+def union_area(boxes):
+    # Exact integer-pixel rectangle union, including multi-line fragments.
+    xs=sorted({x for b in boxes for x in (b[0],b[2])})
+    area=0
+    for l,r in zip(xs,xs[1:]):
+        spans=sorted((b[1],b[3]) for b in boxes if b[0]<r and b[2]>l)
+        total=0; end=None
+        for t,b in spans:
+            if end is None or t>end:
+                total+=b-t;end=b
+            elif b>end:
+                total+=b-end;end=b
+        area+=(r-l)*total
+    return area
+
+def rect_iou(a,b):
+    intersection=[]
+    for x in a:
+        for y in b:
+            z=(max(x[0],y[0]),max(x[1],y[1]),min(x[2],y[2]),min(x[3],y[3]))
+            if z[2]>z[0] and z[3]>z[1]:intersection.append(z)
+    common=union_area(intersection)
+    total=union_area(a)+union_area(b)-common
+    return common/total if total else 0.0
+
+def review_manifest(page,candidates,comparisons,expected,lanes):
+    """Export coordinates and review statistics ONLY. No text or images."""
+    w,h=page.size
+    grey=np.asarray(page.convert("L"))
+    records={}
+    for key,chosen in candidates.items():
+        boxes=chosen["boxes"]
+        direction=key[0]
+        bounds=lanes[direction]
+        for l,t,r,b in boxes:
+            assert bounds[0]<=l<r<=bounds[2] and bounds[1]<=t<b<=bounds[3],key
+        assert all(overlap(a,b)==0 for i,a in enumerate(boxes) for b in boxes[i+1:]),key
+        agreement=[]
+        for tag,proposal in comparisons[key]:
+            iou=rect_iou(boxes,proposal["boxes"])
+            agreement.append({"pass":tag,"iou":round(iou,3),"score":proposal["score"],"printedMarker":proposal["printedMarker"]})
+        # Ink near the rectangle edge is a REVIEW hint, not proof of clipping:
+        # glyphs sometimes end at the measured OCR bounding box.
+        edge=[]
+        for l,t,r,b in boxes:
+            tile=grey[t:b,l:r]<135
+            edge.append({
+                "left":int(tile[:,0].sum()),"right":int(tile[:,-1].sum()),
+                "top":int(tile[0,:].sum()),"bottom":int(tile[-1,:].sum())
+            })
+        records[key]={"boxes":boxes,"score":chosen["score"],"printedMarker":chosen["printedMarker"],
+                      "chosenPass":chosen["chosenPass"],"agreements":agreement,
+                      "agreeingPasses":sum(a["iou"]>=.80 for a in agreement),
+                      "edgeInk":edge}
+    entries=list(records.items())
+    for i,(k,a) in enumerate(entries):
+        for kk,b in entries[i+1:]:
+            assert not any(overlap(x,y)>0 for x in a["boxes"] for y in b["boxes"]),(k,kk)
+    assert set(records)<=set(expected)
+    return {"schema":"higi-crop-visual-review-v1","status":"REVIEW_ONLY",
+            "sourceSha256":SOURCE_SHA,"width":w,"height":h,"expected":len(expected),
+            "matched":len(records),"lanes":lanes,"crops":records,
+            "noOverlaps":True,"canonicalWrites":0}
+
 def read_expected(path):
     out={}
     for line in path.read_text().splitlines():
@@ -199,7 +263,11 @@ def selftest():
     assert "H_1" not in match_lane(bad,expected,bounds)
     bad=words.copy();bad.extend([w("1.",270,65),w("שלום",245,65),w("עולם",220,65),w("טוב",195,65),w("(3)",170,65)])
     assert "H_1" not in match_lane(bad,expected,bounds)
-    print("PASS canonical matcher: two correct clues, missing marker, wrong enumeration, wrong wording, duplicate clue")
+    # Rectangle-union metric must account for separated printed lines.
+    assert rect_iou([(0,0,10,5),(0,10,10,15)],[(0,0,10,5),(0,10,10,15)])==1
+    assert rect_iou([(0,0,10,5)],[(5,0,15,5)])==1/3
+    assert rect_iou([(0,0,10,5)],[(0,5,10,10)])==0
+    print("PASS canonical matcher: two correct clues, missing marker, wrong enumeration, wrong wording, duplicate clue, rectangle-union metrics")
 
 def main(work,probe_path,fixture):
     work,probe_path,fixture=map(Path,(work,probe_path,fixture))
@@ -212,7 +280,7 @@ def main(work,probe_path,fixture):
     with Image.open(source) as im:page=im.convert("RGB")
     page_words=from_result(json.loads((work/"result.json").read_text()))
     lanes=split_text_columns(page,page_words,expected)
-    all_candidates={};start_time=time.monotonic()
+    all_candidates={};comparisons={k:[] for k in expected};start_time=time.monotonic()
     for direction,bounds in lanes.items():
         exp={k:v for k,v in expected.items() if k.startswith(direction+"_")}
         l,t,r,b=bounds
@@ -227,12 +295,16 @@ def main(work,probe_path,fixture):
         for tag,words in passes:
             candidate=match_lane(words,exp,bounds)
             print("MATCH_PASS",direction,tag,len(candidate),"/",len(exp),"keys",sorted(candidate))
-            if len(candidate)>len(best):best=candidate
+            for key,item in candidate.items():
+                comparisons[key].append((tag,item))
+            if len(candidate)>len(best):
+                best={key:{**item,"chosenPass":tag} for key,item in candidate.items()}
         all_candidates.update(best)
-    # No original image, clue text, or coordinate artifact is published.
-    out={"status":"QA_PROPOSALS_ONLY","sourceSha256":SOURCE_SHA,"expected":len(expected),
-         "matched":len(all_candidates),"crops":all_candidates}
+    out=review_manifest(page,all_candidates,comparisons,expected,lanes)
     (work/"matched.json").write_text(json.dumps(out,indent=2),encoding="utf-8")
+    # Public log contains coordinates only, not source bytes, printed text, answers or credentials.
+    print("VISUAL_REVIEW_JSON "+json.dumps(out,separators=(",",":"),sort_keys=True),flush=True)
+    print("VISUAL_REVIEW_GEOMETRY_PASS",len(out["crops"]),"nonoverlapping bounded crops; visual approval still required")
     print("CANONICAL_TEXT_MATCH_RESULT",len(all_candidates),"/16", "missing",sorted(set(expected)-set(all_candidates)),
           "elapsed_ms",round((time.monotonic()-start_time)*1000),"no grid detection; review only; no cloud writes")
     if len(all_candidates)!=16:raise SystemExit("Incomplete candidate coverage; never publish")
