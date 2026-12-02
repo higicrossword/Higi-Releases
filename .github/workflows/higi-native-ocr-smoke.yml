@@ -1,0 +1,77 @@
+name: Higi native Hebrew OCR - real source smoke (no cloud writes)
+on:
+  push:
+    branches: ['qa/cloud-ocr-portability-20261202']
+    paths: ['.github/workflows/higi-native-ocr-smoke.yml','cloud-tools/native-ocr-probe.py']
+permissions:
+  contents: read
+jobs:
+  native-probe:
+    if: github.repository == 'higicrossword/Higi-Releases' && github.ref == 'refs/heads/qa/cloud-ocr-portability-20261202'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install native OCR runtime for diagnostic only
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y tesseract-ocr
+          python -m pip install 'Pillow>=10,<13'
+          tesseract --version | head -2
+      - name: Fetch the exact SHA-verified Hebrew model from upstream
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/higi-ocr/tessdata"
+          curl --silent --show-error --fail --location --max-time 60 --max-filesize 1500000 \
+            'https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/main/heb.traineddata' \
+            -o "$RUNNER_TEMP/higi-ocr/tessdata/heb.traineddata"
+          echo "11f9e43ab227f786352a50f75c94c2e9906f1baba86d93276da19da7ce0904db  $RUNNER_TEMP/higi-ocr/tessdata/heb.traineddata" | sha256sum -c -
+      - name: Download current public canonical source into disposable workspace
+        shell: bash
+        env:
+          HIGI_PUBLIC_SOURCE_URL: "https://groups.google.com/group/tartey_mashma/attach/5b0e358d7e7ee/%D7%99%D7%93%D7%99%D7%A2%D7%95%D7%AA%20%D7%90%D7%97%D7%A8%D7%95%D7%A0%D7%95%D7%AA%20%D7%93%D7%A7%D7%9C%20%D7%91%D7%A0%D7%95%202-12-26.jpg?part=0.1"
+        run: |
+          set -euo pipefail
+          curl --silent --show-error --fail --location --max-time 45 --max-filesize 15000000 \
+            -A 'Mozilla/5.0' "$HIGI_PUBLIC_SOURCE_URL" -o "$RUNNER_TEMP/higi-ocr/source.jpg"
+          python - "$RUNNER_TEMP/higi-ocr/source.jpg" <<'PY'
+          import hashlib,sys
+          from pathlib import Path
+          from PIL import Image
+          p=Path(sys.argv[1])
+          with Image.open(p) as im:
+              assert im.format=="JPEG" and im.width*im.height<=20_000_000
+              print("SOURCE_JPEG_SIZE",im.width,im.height)
+              im.verify()
+          print("SOURCE_SHA256",hashlib.sha256(p.read_bytes()).hexdigest())
+          PY
+      - name: Run the native recognizer on whole page and validate word geometry
+        shell: bash
+        run: |
+          set -euo pipefail
+          python cloud-tools/native-ocr-probe.py "$RUNNER_TEMP/higi-ocr/source.jpg" \
+            "$RUNNER_TEMP/higi-ocr/tessdata" "$RUNNER_TEMP/higi-ocr/result.json" \
+            --psm 11 --qa-allow-other-version
+          python - "$RUNNER_TEMP/higi-ocr/result.json" <<'PY'
+          import json,re,sys
+          from collections import Counter
+          d=json.load(open(sys.argv[1],encoding="utf-8"))
+          assert d["wordCount"]>=10 and d["lineCount"]>=2
+          c=Counter()
+          for w in d["words"]:
+              assert all(0<=x<=1 for x in w["box"])
+              m=re.fullmatch(r"[\W]*([0-9]{1,2})[\W]*",w["text"])
+              if m: c[int(m.group(1))]+=1
+          expected={1,2,3,4,5,6,7,8,9,10,11,12,13,14}
+          print("PRINTED_NUMBER_TOKEN_COVERAGE",len(expected.intersection(c)),len(expected))
+          print("PROBE_OK: word coordinates only; no clue crop certification; no cloud writes")
+          PY
+      - name: Remove disposable source and OCR output
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/higi-ocr"
