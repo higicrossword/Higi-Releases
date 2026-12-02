@@ -274,12 +274,39 @@ jobs:
         with:
           gradle-version: '8.11.1'
           cache-disabled: true
+      - name: Use Google-hosted Maven Central mirror in disposable source only
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - "$HIGI_ROOT" <<'PY'
+          from pathlib import Path
+          import re,sys
+          root=Path(sys.argv[1])
+          mirror="https://maven-central.storage-download.googleapis.com/maven2/"
+          paths=[root/"settings.gradle.kts", root/"build.gradle.kts",root/"app/build.gradle.kts",
+                 root/"settings.gradle",root/"build.gradle",root/"app/build.gradle"]
+          replacements=0
+          for p in paths:
+              if not p.is_file(): continue
+              s=p.read_text(encoding="utf-8")
+              declaration='maven { url = uri("'+mirror+'") }' if p.suffix==".kts" else 'maven { url = uri("'+mirror+'") }'
+              t,n=re.subn(r'\bmavenCentral\s*\(\s*\)',lambda _:declaration,s)
+              t,m=re.subn(r'https://(?:repo\.maven\.apache\.org|repo1\.maven\.org)/maven2/?',mirror,t)
+              if t!=s:
+                  p.write_text(t,encoding="utf-8",newline="\n")
+                  print("QA_MAVEN_CENTRAL_MIRROR",p.relative_to(root),n+m)
+              replacements+=n+m
+          assert replacements>0,"Expected Maven Central declaration not found; refusing blind build retry"
+          PY
+          curl --silent --show-error --fail --location --max-time 45 --output /dev/null \
+            'https://maven-central.storage-download.googleapis.com/maven2/org/jetbrains/kotlin/kotlin-reflect/2.0.20/kotlin-reflect-2.0.20.pom'
+          echo "QA_MAVEN_MIRROR_PREFLIGHT_OK"
       - name: Compile disposable debug app and existing instrumentation tests
         shell: bash
         run: |
           set -euo pipefail
           cd "$HIGI_ROOT"
-          gradle --no-daemon -PhigiDryBuild=false assembleDebug assembleDebugAndroidTest
+          gradle --no-daemon --max-workers=2 -PhigiDryBuild=false assembleDebug assembleDebugAndroidTest
           app="app/build/outputs/apk/debug/app-debug.apk"
           test="app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk"
           test -s "$app"; test -s "$test"
