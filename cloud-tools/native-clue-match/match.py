@@ -5,7 +5,7 @@ Reuse the exact Hebrew OCR model. QA-only: no automatic canonical promotion.
 import hashlib, importlib.util, json, math, re, statistics, sys, time
 from dataclasses import dataclass
 from pathlib import Path
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageOps
 import numpy as np
 
 SOURCE_SHA="ac283d5e0a92ad93d51ef72dba3872833306574b9c1274ba26844213d4c7e640"
@@ -71,6 +71,44 @@ def geometry(own,other,bounds,physical_rows):
             box=(l,t,r,b)
         if any(overlap(box,w.box)>0 for w in other):return None
         boxes.append(box)
+    # Only the padding of two fragments may collide. Prefer the original
+    # geometry when already disjoint (preserve the certified regression).
+    if any(overlap(a,b)>0 for i,a in enumerate(boxes) for b in boxes[i+1:]):
+        cores=[]
+        for row in physical_rows:
+            part=[w for w in row if w in own]
+            if part:
+                cores.append((min(w.box[0] for w in part),min(w.box[1] for w in part),
+                              max(w.box[2] for w in part),max(w.box[3] for w in part)))
+        # If only padding overlaps, retain all OCR ink without any padding.
+        if all(overlap(a,b)==0 for i,a in enumerate(cores) for b in cores[i+1:]):
+            boxes=cores
+        else:
+            # OCR glyph extents on neighbouring lines sometimes overlap.
+            # Merge only overlapping fragments belonging to this SAME clue,
+            # and only if their enclosing rectangle excludes foreign tokens.
+            boxes=list(cores)
+            changed=True
+            while changed:
+                changed=False
+                for i,a in enumerate(boxes):
+                    for j in range(i+1,len(boxes)):
+                        b=boxes[j]
+                        if not overlap(a,b):continue
+                        combined=(min(a[0],b[0]),min(a[1],b[1]),max(a[2],b[2]),max(a[3],b[3]))
+                        if any(overlap(combined,w.box)>0 for w in other):
+                            return None
+                        boxes[i]=combined
+                        boxes.pop(j)
+                        changed=True
+                        break
+                    if changed:break
+        if not all(any(b[0]<=w.box[0] and b[1]<=w.box[1] and b[2]>=w.box[2] and b[3]>=w.box[3]
+                       for b in boxes) for w in own):
+            return None
+        if any(overlap(b,w.box)>0 for b in boxes for w in other):return None
+        if any(overlap(a,b)>0 for i,a in enumerate(boxes) for b in boxes[i+1:]):return None
+        print("SAME_CLUE_FRAGMENT_GEOMETRY_RESOLVED",len(cores),"->",len(boxes))
     return boxes if 1<=len(boxes)<=5 else None
 
 def match_lane(words,expected,bounds):
@@ -344,7 +382,45 @@ def selftest():
     assert merge_lane_candidates(base,{"H_2":[("alternate",bad)]},expected)==base
     assert merge_lane_candidates(base,{"H_2":[("one",good),("two",bad)]},expected)==base
     assert merge_lane_candidates(base,{"H_1":[("other",bad)]},expected)==base
-    print("PASS canonical matcher: original tests, rectangle union, complementary scans, overlap/order/ambiguity rejection")
+    # Two raw OCR rows have touching padding, and must retain both glyphs.
+    row1=[Word("א",(10,10,35,20),95)]
+    row2=[Word("ב",(10,21,35,31),95)]
+    result=geometry(row1+row2,[],bounds,[row1,row2])
+    assert result==[(10,10,35,20),(10,21,35,31)],result
+    # Actual overlapping glyph boxes: a same-clue union is safe only when
+    # it does not capture a neighbouring clue's token.
+    row2=[Word("ב",(25,19,55,31),95)]
+    assert geometry(row1+row2,[],bounds,[row1,row2])==[(10,10,55,31)]
+    assert geometry(row1+row2,[Word("זר",(40,10,49,17),95)],bounds,[row1,row2]) is None
+    print("PASS canonical matcher: original tests, complementary scans, same-clue geometry and foreign-token rejection")
+
+def diagnose_missing(words,expected,key,bounds,tag):
+    # Do not log any clue text, source pixels or answers. Record marker and
+    # enumeration evidence and word-match counts for an unaccepted clue.
+    want_len,want=expected[key]
+    number=int(key.split("_")[1])
+    ordered=[w for row in rows_of(words) for w in row]
+    summaries=[]
+    for i,w in enumerate(ordered):
+        if start(w.text)!=number and bare(w.text)!=number:continue
+        result={"markerBox":list(w.box),"markerConf":round(w.conf,1),
+                "punctuated":start(w.text)==number}
+        for j in range(i+1,min(i+38,len(ordered))):
+            token=ordered[j]
+            if start(token.text) is not None or bare(token.text) is not None:
+                result["nextMarker"]=start(token.text) or bare(token.text)
+                break
+            enum=length(token.text)
+            if enum is None and j+1<len(ordered) and abs(token.mid-ordered[j+1].mid)<=max(3,(token.box[3]-token.box[1])*.6):
+                enum=length(token.text+ordered[j+1].text)
+                if enum is None:enum=length(ordered[j+1].text+token.text)
+            if enum is not None:
+                actual=tuple(h for v in ordered[i+1:j] for h in fingerprints(v.text))
+                result.update({"enum":enum,"expectedEnum":want_len,"lcs":lcs(want,actual),
+                               "expectedWords":len(want),"ocrWords":len(actual)})
+                break
+        summaries.append(result)
+    print("MISSING_CLUE_DIAGNOSTIC",key,tag,json.dumps(summaries,separators=(",",":")))
 
 def main(work,probe_path,fixture,source_sha=SOURCE_SHA):
     work,probe_path,fixture=map(Path,(work,probe_path,fixture))
@@ -379,6 +455,33 @@ def main(work,probe_path,fixture,source_sha=SOURCE_SHA):
                 best={key:{**item,"chosenPass":tag} for key,item in candidate.items()}
         if len(best)<len(exp):
             best=merge_lane_candidates(best,comparisons,exp)
+        if len(best)<len(exp):
+            # Extra native OCR is needed only for incomplete lanes. Existing
+            # complete lanes and already selected crop positions stay intact.
+            gray=ImageOps.autocontrast(region.convert("L"),cutoff=1)
+            for tag,psm,scale,mode in [
+                ("gray-25-4",4,2.5,"gray"),("gray-30-6",6,3.0,"gray"),
+                ("gray-40-11",11,4.0,"gray"),("bw-25-6",6,2.5,"bw"),
+                ("gray-15-11",11,1.5,"gray"),("gray-30-3",3,3.0,"gray")]:
+                if len(best)==len(exp):break
+                scaled=gray.resize((round(region.width*scale),round(region.height*scale)),Image.Resampling.LANCZOS)
+                if mode=="bw":scaled=scaled.point(lambda x:0 if x<170 else 255)
+                image_file=work/f"{direction}-{tag}.png";scaled.save(image_file)
+                try:
+                    data=probe.recognize(image_file,work/"tessdata",work/f"{direction}-{tag}.json",psm,True)
+                except ValueError:
+                    print("ADDITIONAL_PASS_REJECTED",direction,tag)
+                    continue
+                words=from_result(data,l,t,scaled.width/region.width,scaled.height/region.height)
+                passes.append((tag,words))
+                candidate=match_lane(words,exp,bounds)
+                print("MATCH_ADDITIONAL_PASS",direction,tag,len(candidate),"/",len(exp),"keys",sorted(candidate))
+                for key,item in candidate.items():
+                    comparisons[key].append((tag,item))
+                best=merge_lane_candidates(best,comparisons,exp)
+            for key in sorted(set(exp)-set(best)):
+                for tag,words in passes:
+                    diagnose_missing(words,exp,key,bounds,tag)
         all_candidates.update(best)
     out=review_manifest(page,all_candidates,comparisons,expected,lanes,source_sha)
     (work/"matched.json").write_text(json.dumps(out,indent=2),encoding="utf-8")
