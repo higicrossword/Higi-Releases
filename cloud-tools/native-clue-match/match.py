@@ -190,7 +190,7 @@ def rect_iou(a,b):
     total=union_area(a)+union_area(b)-common
     return common/total if total else 0.0
 
-def review_manifest(page,candidates,comparisons,expected,lanes):
+def review_manifest(page,candidates,comparisons,expected,lanes,source_sha=SOURCE_SHA):
     """Export coordinates and review statistics ONLY. No text or images."""
     w,h=page.size
     grey=np.asarray(page.convert("L"))
@@ -225,7 +225,7 @@ def review_manifest(page,candidates,comparisons,expected,lanes):
             assert not any(overlap(x,y)>0 for x in a["boxes"] for y in b["boxes"]),(k,kk)
     assert set(records)<=set(expected)
     return {"schema":"higi-crop-visual-review-v1","status":"REVIEW_ONLY",
-            "sourceSha256":SOURCE_SHA,"width":w,"height":h,"expected":len(expected),
+            "sourceSha256":source_sha,"width":w,"height":h,"expected":len(expected),
             "matched":len(records),"lanes":lanes,"crops":records,
             "noOverlaps":True,"canonicalWrites":0}
 
@@ -269,11 +269,12 @@ def selftest():
     assert rect_iou([(0,0,10,5)],[(0,5,10,10)])==0
     print("PASS canonical matcher: two correct clues, missing marker, wrong enumeration, wrong wording, duplicate clue, rectangle-union metrics")
 
-def main(work,probe_path,fixture):
+def main(work,probe_path,fixture,source_sha=SOURCE_SHA):
     work,probe_path,fixture=map(Path,(work,probe_path,fixture))
     selftest()
     source=work/"source.jpg"
-    assert hashlib.sha256(source.read_bytes()).hexdigest()==SOURCE_SHA
+    assert re.fullmatch(r'[0-9a-f]{64}',source_sha)
+    assert hashlib.sha256(source.read_bytes()).hexdigest()==source_sha
     expected=read_expected(fixture)
     spec=importlib.util.spec_from_file_location("native_probe",probe_path)
     probe=importlib.util.module_from_spec(spec);spec.loader.exec_module(probe)
@@ -300,7 +301,7 @@ def main(work,probe_path,fixture):
             if len(candidate)>len(best):
                 best={key:{**item,"chosenPass":tag} for key,item in candidate.items()}
         all_candidates.update(best)
-    out=review_manifest(page,all_candidates,comparisons,expected,lanes)
+    out=review_manifest(page,all_candidates,comparisons,expected,lanes,source_sha)
     (work/"matched.json").write_text(json.dumps(out,indent=2),encoding="utf-8")
     # Public log contains coordinates only, not source bytes, printed text, answers or credentials.
     print("VISUAL_REVIEW_JSON "+json.dumps(out,separators=(",",":"),sort_keys=True),flush=True)
