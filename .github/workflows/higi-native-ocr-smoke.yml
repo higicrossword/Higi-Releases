@@ -49,7 +49,9 @@ jobs:
               assert im.format=="JPEG" and im.width*im.height<=20_000_000
               print("SOURCE_JPEG_SIZE",im.width,im.height)
               im.verify()
-          print("SOURCE_SHA256",hashlib.sha256(p.read_bytes()).hexdigest())
+          sha=hashlib.sha256(p.read_bytes()).hexdigest()
+          assert sha=="ac283d5e0a92ad93d51ef72dba3872833306574b9c1274ba26844213d4c7e640", "Source attachment changed"
+          print("SOURCE_SHA256",sha)
           PY
       - name: Run the native recognizer on whole page and validate word geometry
         shell: bash

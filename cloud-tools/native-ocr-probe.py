@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Native Linux OCR probe, not the Higi crop engine. No network or Firebase."""
-import argparse, csv, hashlib, io, json, math, os, re, subprocess, time
+import argparse, csv, hashlib, io, json, math, os, re, subprocess, time, tempfile
 from pathlib import Path
 from PIL import Image
 
@@ -10,11 +10,11 @@ MAX_FILE_BYTES = 15_000_000
 MAX_PIXELS = 20_000_000
 
 def tsv_words(raw, width, height):
-    rows = csv.DictReader(io.StringIO(raw), delimiter="\t")
+    rows = csv.DictReader(io.StringIO(raw.lstrip("\ufeff")), delimiter="\t", quoting=csv.QUOTE_NONE)
     required = {"level", "page_num", "block_num", "par_num", "line_num",
                 "word_num", "left", "top", "width", "height", "conf", "text"}
     if not required.issubset(rows.fieldnames or []):
-        raise ValueError("Invalid TSV schema")
+        raise ValueError("Invalid TSV schema; expected word-coordinate fields")
     words = []
     for r in rows:
         if r["level"] != "5" or not (r["text"] or "").strip():
@@ -58,13 +58,21 @@ def recognize(source, model_dir, output, psm, permit_nonmatching_version):
         raise ValueError("Native Tesseract version differs; QA override only")
     env = dict(os.environ, OMP_THREAD_LIMIT="1")
     start = time.monotonic()
-    process = subprocess.run(
-        ["tesseract", str(source.resolve()), "stdout", "--tessdata-dir",
-         str(model_dir.resolve()), "-l", "heb", "--oem", "1", "--psm", str(psm), "tsv"],
-        env=env, capture_output=True, text=True, encoding="utf-8",
-        timeout=90, check=True)
+    # The model directory is intentionally isolated. The named "tsv" config
+    # may not exist in that directory; set the renderer explicitly instead.
+    with tempfile.TemporaryDirectory(prefix="higi-native-ocr-") as tmp:
+        output_base = str(Path(tmp) / "words")
+        subprocess.run(
+            ["tesseract", str(source.resolve()), output_base, "--tessdata-dir",
+             str(model_dir.resolve()), "-l", "heb", "--oem", "1", "--psm",
+             str(psm), "-c", "tessedit_create_tsv=1"],
+            env=env, capture_output=True, text=True, encoding="utf-8",
+            timeout=90, check=True)
+        tsv = Path(output_base + ".tsv")
+        if not tsv.is_file():
+            raise ValueError("Tesseract did not produce a TSV file")
+        words = tsv_words(tsv.read_text(encoding="utf-8-sig"), width, height)
     elapsed_ms = round((time.monotonic()-start)*1000)
-    words = tsv_words(process.stdout, width, height)
     result = {
         "status": "OCR_PROBE_ONLY", "cropCertification": False,
         "engine": version, "matchesAndroidEngineVersion": match.group(1)==ANDROID_TESS_VERSION,
