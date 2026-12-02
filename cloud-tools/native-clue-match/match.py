@@ -156,9 +156,34 @@ def split_text_columns(page,words,expected):
     if right_groups:
         right=int(right_groups[0][0])-1
     else:
-        # Fallback: leave the entire right remainder for text matching rather
-        # than fabricating a grid boundary. Foreign tokens can cause rejection.
-        right=w
+        # A false Hebrew OCR token in the illustration can push minright
+        # past the separator. Measure a long printed rule independently,
+        # and require canonical word evidence on its text side. A broad
+        # ink band is allowed here: its leading edge is the separator.
+        # This uses only a layout band, never cell/grid reconstruction.
+        lo=max(int(g[-1])+round(w*.18),round(w*.54))
+        hi=min(w,round(w*.83))
+        found=[]
+        for threshold in (.55,.48,.40):
+            for band in rule_groups(lo,hi,threshold):
+                x=int(band[0])
+                inside=[v for v in hwords if v.box[2]<x]
+                if len(inside)<6:continue
+                # Independently verify a sustained run of dark ink near
+                # the leading edge, tolerant of small printing gaps.
+                ink=np.flatnonzero(dark[:,max(0,x-1):min(w,x+3)].any(axis=1))
+                runs=np.split(ink,np.flatnonzero(np.diff(ink)>4)+1) if len(ink) else []
+                longest=max((int(q[-1]-q[0]+1) for q in runs if len(q)),default=0)
+                if longest>=h*.50:
+                    found.append((x,len(inside),longest,threshold))
+            if found:break
+        print("TEXT_SEPARATOR_RECOVERY",{"previous_minright":minright,
+                                        "measured_candidates":found})
+        if found:
+            right=min(found,key=lambda q:q[0])[0]-1
+        else:
+            # Leave the remainder for diagnosis if no separator is proved.
+            right=w
     left=int(g[0])-1;across_left=int(g[-1])+2
     if not (left>50 and right-across_left>50):raise ValueError("Invalid text columns")
     print("TEXT_COLUMN_BOUNDS",{"V":[0,0,left,h],"H":[across_left,0,right,h],
@@ -189,6 +214,49 @@ def rect_iou(a,b):
     common=union_area(intersection)
     total=union_area(a)+union_area(b)-common
     return common/total if total else 0.0
+
+def merge_lane_candidates(best,comparisons,expected):
+    """Fill gaps using independent OCR passes without replacing a complete
+    lane or already selected geometry. Never resolve physical conflicts by
+    silently choosing an unrelated candidate. All output is review-only."""
+    selected=dict(best)
+    keys=sorted(expected,key=lambda key:int(key.split("_")[1]))
+    for key in keys:
+        if key in selected:continue
+        options=comparisons.get(key,[])
+        if not options:continue
+        # Separate disjoint or substantially different candidates for a
+        # repeated number. Require agreement when alternatives disagree.
+        ranked=[]
+        for order,(tag,item) in enumerate(options):
+            support=sum(rect_iou(item["boxes"],v["boxes"])>=.80 for _,v in options)
+            ranked.append((support,item["score"],item["printedMarker"],-order,tag,item))
+        support,_,_,_,tag,item=max(ranked,key=lambda x:x[:4])
+        if support<len(options):
+            if support<2 or support*2<=len(options):
+                print("MERGE_WITHHELD",key,"ambiguous geometry")
+                continue
+        number=int(key.split("_")[1])
+        # Physical reading order: top-to-bottom, then right-to-left for
+        # starts on the same printed row. Distinct clues may share a row.
+        def comes_before(a,b):
+            x=a["boxes"][0];y=b["boxes"][0]
+            if min(x[3],y[3])>max(x[1],y[1]):
+                return x[2]>y[2]
+            return x[1]<y[1]
+        conflict=False
+        for other,existing in selected.items():
+            if any(overlap(x,y)>0 for x in item["boxes"] for y in existing["boxes"]):
+                conflict=True;break
+            n=int(other.split("_")[1])
+            if not (comes_before(existing,item) if n<number else comes_before(item,existing)):
+                conflict=True;break
+        if conflict:
+            print("MERGE_WITHHELD",key,"physical conflict")
+            continue
+        selected[key]={**item,"chosenPass":tag}
+        print("MERGE_ACCEPTED_FOR_REVIEW",key,tag,"support",support,"of",len(options))
+    return selected
 
 def review_manifest(page,candidates,comparisons,expected,lanes,source_sha=SOURCE_SHA):
     """Export coordinates and review statistics ONLY. No text or images."""
@@ -267,7 +335,16 @@ def selftest():
     assert rect_iou([(0,0,10,5),(0,10,10,15)],[(0,0,10,5),(0,10,10,15)])==1
     assert rect_iou([(0,0,10,5)],[(5,0,15,5)])==1/3
     assert rect_iou([(0,0,10,5)],[(0,5,10,10)])==0
-    print("PASS canonical matcher: two correct clues, missing marker, wrong enumeration, wrong wording, duplicate clue, rectangle-union metrics")
+    # Complementary scans can fill a missing clue, but cannot overwrite
+    # selected geometry or introduce an overlapping/reversed clue.
+    base={"H_1":{"boxes":[(100,10,140,20)],"score":1,"printedMarker":True,"chosenPass":"page"}}
+    good={"boxes":[(100,40,140,50)],"score":1,"printedMarker":True}
+    bad={"boxes":[(110,12,145,20)],"score":1,"printedMarker":True}
+    assert set(merge_lane_candidates(base,{"H_2":[("alternate",good)]},expected))==set(expected)
+    assert merge_lane_candidates(base,{"H_2":[("alternate",bad)]},expected)==base
+    assert merge_lane_candidates(base,{"H_2":[("one",good),("two",bad)]},expected)==base
+    assert merge_lane_candidates(base,{"H_1":[("other",bad)]},expected)==base
+    print("PASS canonical matcher: original tests, rectangle union, complementary scans, overlap/order/ambiguity rejection")
 
 def main(work,probe_path,fixture,source_sha=SOURCE_SHA):
     work,probe_path,fixture=map(Path,(work,probe_path,fixture))
@@ -300,6 +377,8 @@ def main(work,probe_path,fixture,source_sha=SOURCE_SHA):
                 comparisons[key].append((tag,item))
             if len(candidate)>len(best):
                 best={key:{**item,"chosenPass":tag} for key,item in candidate.items()}
+        if len(best)<len(exp):
+            best=merge_lane_candidates(best,comparisons,exp)
         all_candidates.update(best)
     out=review_manifest(page,all_candidates,comparisons,expected,lanes,source_sha)
     (work/"matched.json").write_text(json.dumps(out,indent=2),encoding="utf-8")

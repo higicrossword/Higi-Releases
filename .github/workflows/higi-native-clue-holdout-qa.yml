@@ -2,7 +2,7 @@ name: Higi native clue matching - independent November 4 holdout
 on:
   push:
     branches: ['qa/cloud-ocr-portability-20261202']
-    paths: ['.github/workflows/higi-native-clue-holdout-qa.yml','cloud-tools/native-clue-match/fixture-20261104.txt']
+    paths: ['.github/workflows/higi-native-clue-holdout-qa.yml','cloud-tools/native-clue-match/match.py','cloud-tools/native-clue-match/fixture-20261104.txt']
 permissions:
   contents: read
 jobs:
