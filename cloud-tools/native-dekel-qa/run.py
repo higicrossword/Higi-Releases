@@ -6,6 +6,7 @@ import base64, importlib.util, json, hashlib, re, statistics, subprocess, sys
 from pathlib import Path
 from PIL import Image
 import numpy as np
+from grid_proof import verify_grid_projection, selftest as grid_selftest
 
 MASK="#........##.#.#.#......#....#.#.#.##....#.....#.#.###....#......#.#.#.#.##......."
 EXPECTED={"H":{1:8,5:3,6:5,8:4,9:4,11:5,13:3,14:7},
@@ -91,18 +92,24 @@ def main(work,jar,probe_path):
         page=im.convert("RGB")
     grey=page.convert("L")
     grey.save(work/"source-gray.png")
+    grid_selftest()
+    # The original diagnostic detector remains available for comparison. Do not
+    # bypass a failed physical proof with hard-coded grid coordinates.
     try:
         l,t,r,b=verify_grid(np.asarray(grey),MASK)
+        print("GRID_ORIGINAL_PROOF_OK")
     except ValueError as e:
-        print("NATIVE_DEKEL_QA_GRID_REVIEW:",str(e))
-        return
+        print("GRID_ORIGINAL_PROOF_REJECTED:",str(e))
+        try:
+            l,t,r,b=verify_grid_projection(np.asarray(grey),MASK)
+        except ValueError as e:
+            raise SystemExit("NATIVE_DEKEL_QA_GRID_REVIEW: "+str(e))
     print("NATIVE_DEKEL_QA_GRID_MATCH 81/81 bounds",l,t,r,b)
     command=["java","-cp",str(jar),"com.example.hebrewcrossword.NativeDekelQA"]
     lanes=subprocess.run(command+["lanes",str(work/"source-gray.png"),str(l),str(t),str(b)],
                          text=True,capture_output=True,check=True,timeout=30).stdout.splitlines()
     if len(lanes)!=2:
-        print("NATIVE_DEKEL_QA_LANES_REVIEW: exact sealed column parser withheld lanes")
-        return
+        raise SystemExit("NATIVE_DEKEL_QA_LANES_REVIEW: exact sealed column parser withheld lanes")
     convert_words(json.loads((work/"result.json").read_text()),work/"page.tsv")
     total=0
     for line in lanes:
@@ -130,5 +137,6 @@ def main(work,jar,probe_path):
                 nums.add(n)
             total+=len(nums)
     print("NATIVE_DEKEL_QA_PROPOSALS",total,"/16; not visually certified; no cloud writes")
+    if total!=16: raise SystemExit("Incomplete proposal coverage; do not certify native crops")
 if __name__=="__main__":
     main(*sys.argv[1:])
