@@ -21,6 +21,8 @@ jobs:
       BUILD_RUN: '47135006608'
       BUILD_SHA: 3e94760006e7d165e7eb8557bc4043b84939f3dd
       BUILD_BRANCH: 'qa/cloud-ocr-portability-20261202'
+      DISTRIBUTION_SHA: 43edd9504182e663831f36f6b0c598898345856d
+      DISTRIBUTION_BRANCH: 'distribution/v0.15.229'
       SIGNER_SHA: 3d3045b10214de7fdc3f08c254a3475d95fa2294cd8fcfa5afcb768f46735599
       VERSION: '0.15.229'
       CODE: '379'
@@ -111,7 +113,13 @@ jobs:
           if grep -Fxq "$TAG" "$work/tags"; then echo "Refusing to overwrite existing release"; exit 1; fi
           gh api "repos/$REPO/git/matching-refs/tags/$TAG" --jq '.[].ref' > "$work/refs"
           if grep -Fxq "refs/tags/$TAG" "$work/refs"; then echo "Refusing to overwrite existing tag"; exit 1; fi
-          gh release create "$TAG" "$work/out/Higi-$VERSION.apk" "$work/out/Higi-latest.apk" "$work/out/SHA256SUMS.txt" --repo "$REPO" --draft --latest=false --target "$BUILD_SHA" --title "Higi $VERSION" --notes-file "$work/notes.txt"
+          echo "Checking distribution descriptor and exact approved APK provenance"
+          gh api "repos/$REPO/git/ref/heads/$DISTRIBUTION_BRANCH" | jq -e --arg sha "$DISTRIBUTION_SHA" '.object.sha==$sha'
+          gh api "repos/$REPO/compare/main...$DISTRIBUTION_SHA" | jq -e '[.files[]|select(.filename|startswith(".github/workflows/"))]|length==0'
+          gh api "repos/$REPO/contents/cloud-releases/v0.15.229.json?ref=$DISTRIBUTION_SHA" --jq .content | base64 -d > "$work/distribution.json"
+          jq -e --arg sha "$BUILD_SHA" --arg run "$BUILD_RUN" --arg version "$VERSION" --arg code "$CODE" --arg apk "$(sha256sum "$work/candidate.apk"|cut -d' ' -f1)" '.distributionOnly==true and .sourceBuildCommit==$sha and (.sourceBuildRun|tostring)==$run and .version==$version and (.versionCode|tostring)==$code and .apkSha256==$apk' "$work/distribution.json"
+          printf '\nDistribution tag identifies a binary release descriptor (not a source checkout).\nExact build commit: %s\nExact successful build run: https://github.com/%s/actions/runs/%s\nDistribution descriptor: %s\n' "$BUILD_SHA" "$REPO" "$BUILD_RUN" "$DISTRIBUTION_SHA" >> "$work/notes.txt"
+          gh release create "$TAG" "$work/out/Higi-$VERSION.apk" "$work/out/Higi-latest.apk" "$work/out/SHA256SUMS.txt" --repo "$REPO" --draft --latest=false --target "$DISTRIBUTION_SHA" --title "Higi $VERSION" --notes-file "$work/notes.txt"
           gh api --paginate "repos/$REPO/releases?per_page=100" --jq ".[] | select(.tag_name == \"$TAG\")" > "$work/draft.json"
           jq -e --arg tag "$TAG" '.tag_name==$tag and .draft==true and .prerelease==false and (.assets|length)==3' "$work/draft.json"
           while read -r sha name; do
