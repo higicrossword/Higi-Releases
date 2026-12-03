@@ -281,6 +281,18 @@ jobs:
                       if re.search(r'(?i)password|secret|api.?key|bearer|private.?key|https?://|token',line):line='[redacted]'
                       if line.startswith('//'):continue
                       print('CROP_UI',p.name,i+1,line[:280])
+          for p in root.rglob('*.kt'):
+              s=p.read_text(encoding='utf-8')
+              if not re.search(r'\bclass\s+AdminOcrSelectedCropView\b',s):continue
+              print('CROP_SCALE_FILE',p.name,hashlib.sha256(p.read_bytes()).hexdigest())
+              ls=s.splitlines();start=next(i for i,line in enumerate(ls) if re.search(r'\bclass\s+AdminOcrSelectedCropView\b',line))
+              # This display-only class has no network/credential handling.
+              end=next((i for i in range(start+1,len(ls)) if re.match(r'^(?:internal |private |public )?(?:data )?class\s+\w+',ls[i])),len(ls))
+              for i in range(start,min(end,start+360)):
+                  line=ls[i].strip()
+                  if re.search(r'(?i)password|secret|api.?key|bearer|private.?key|https?://|token',line):line='[redacted]'
+                  if line.startswith('//'):continue
+                  print('CROP_SCALE',p.name,i+1,line[:300])
           assert found,'NO_CROP_REVIEW_UI_FOUND'
           print('CROP_UI_INSPECTION_COMPLETE')
           PY
