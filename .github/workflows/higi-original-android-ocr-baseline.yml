@@ -2,7 +2,7 @@ name: Higi original Android OCR - two verified real pages
 on:
   push:
     branches: ['qa/cloud-ocr-portability-20261202']
-    paths: ['.github/workflows/higi-original-android-ocr-baseline.yml']
+    paths: ['.github/workflows/higi-original-android-ocr-baseline.yml','cloud-tools/native-android-qa/**']
   workflow_dispatch:
 permissions:
   # Required by GitHub for visibility of the existing draft release.
