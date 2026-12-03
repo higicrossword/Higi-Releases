@@ -1,0 +1,15 @@
+{
+  "channel": "normal",
+  "version": "0.15.229",
+  "versionCode": 379,
+  "packageName": "com.example.hebrewcrossword",
+  "distributionOnly": true,
+  "sourceBuildCommit": "3e94760006e7d165e7eb8557bc4043b84939f3dd",
+  "sourceBuildRun": 47135006608,
+  "artifactId": 15737838778,
+  "artifactSha256": "af097fa7fe3be3911a0cf5a4b8b9f805f53a301490f004de841ae0a94bdcfae6",
+  "apkSha256": "06869341f376cd90b5590b9b5aa172147dc60d580f82347e50c43e570595ba82",
+  "signerSha256": "3d3045b10214de7fdc3f08c254a3475d95fa2294cd8fcfa5afcb768f46735599",
+  "previousNormal": "v0.15.226",
+  "notes": "Binary distribution descriptor; tag identifies this descriptor, not a source checkout. The exact tested APK was built from sourceBuildCommit and independently verified by the publication workflow. No workflow changes relative to main, Firebase changes or forced update."
+}
