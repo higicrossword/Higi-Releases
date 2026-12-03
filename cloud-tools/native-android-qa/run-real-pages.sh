@@ -103,3 +103,7 @@ for row in (fixtures/"manifest.tsv").read_text(encoding="utf-8").splitlines():
 assert seen=={"20261202","20261104"}
 print("QA_DYNAMIC_RUNTIME_INPUT_32_OF_32_OK",flush=True)
 PY
+
+# Execute the exact credential-free web OCR bridge in the same live emulator.
+node --check "$qa_dir/ocr-bridge.cjs"
+node "$qa_dir/test-web-real-worker.cjs"
