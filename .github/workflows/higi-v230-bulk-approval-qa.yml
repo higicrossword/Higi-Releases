@@ -1,8 +1,8 @@
-name: Higi 0.15.230 - approve-all regression QA
+name: Higi 0.15.230 - approve-all and clue-editor zoom QA
 on:
   push:
     branches: ['qa/cloud-ocr-portability-20261202']
-    paths: ['.github/workflows/higi-v230-bulk-approval-qa.yml','cloud-tools/crop-review-230/**']
+    paths: ['.github/workflows/higi-v230-bulk-approval-qa.yml','cloud-tools/crop-review-230/**','cloud-tools/clue-editor-zoom-230/**']
   workflow_dispatch:
 permissions:
   # Required by GitHub for visibility of the existing draft release.
@@ -255,6 +255,7 @@ jobs:
           set -euo pipefail
           python "$GITHUB_WORKSPACE/cloud-tools/crop-review-229/apply-ui.py" "$HIGI_ROOT"
           python "$GITHUB_WORKSPACE/cloud-tools/crop-review-230/apply-bulk-approval.py" "$HIGI_ROOT"
+          python "$GITHUB_WORKSPACE/cloud-tools/clue-editor-zoom-230/apply-editor-zoom.py" "$HIGI_ROOT"
           python "$GITHUB_WORKSPACE/cloud-tools/personal-progress/version-228.py" "$HIGI_ROOT"
           python - "$HIGI_ROOT" <<'PY'
           from pathlib import Path
@@ -368,6 +369,7 @@ jobs:
           assert any(s.get('name','').endswith('CanonicalCropPublicationRetryPolicyTest') and int(s.get('tests','0'))==8 for s in suites)
           assert any(s.get('name','').endswith('AdminCropReviewScaleV229Test') and int(s.get('tests','0'))==5 for s in suites)
           assert any(s.get('name','').endswith('AdminCropBulkApprovalV230Test') and int(s.get('tests','0'))==8 for s in suites)
+          assert any(s.get('name','').endswith('ClueEditorZoomPolicyV230Test') and int(s.get('tests','0'))==6 for s in suites)
           PY
       - name: Enable KVM for isolated emulator
         shell: bash
