@@ -260,11 +260,11 @@ jobs:
           names={'ClueEditorDialog.kt','CropOverlayView.kt'}
           for p in root.rglob('*.kt'):
               s=p.read_text(encoding='utf-8')
-              if p.name not in names:
+              if p.name not in names and not re.search(r'\b(?:class|object)\s+(?:ImageViewport|ClueSourceDisplayScale)\b',s):
                   if 'class ClueEditor' not in s and not ('כל התמונה' in s and 'סמן אזור' in s):continue
               print('EDITOR_FILE',p.name,hashlib.sha256(p.read_bytes()).hexdigest())
               ls=s.splitlines()
-              if p.name=='CropOverlayView.kt':
+              if p.name=='CropOverlayView.kt' or re.search(r'\b(?:class|object)\s+(?:ImageViewport|ClueSourceDisplayScale)\b',s):
                   # Shared viewer: inspect display-only implementation, not unrelated private code.
                   selected=set(range(min(len(ls),350)))
               elif p.name=='ClueEditorDialog.kt':
