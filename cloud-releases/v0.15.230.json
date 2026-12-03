@@ -1,0 +1,14 @@
+{
+  "channel": "normal",
+  "version": "0.15.230",
+  "versionCode": 380,
+  "packageName": "com.example.hebrewcrossword",
+  "distributionOnly": true,
+  "sourceBuildCommit": "661ae0cd43b530beb450797a92171f6b661274f4",
+  "sourceBuildRun": 47140569189,
+  "artifactId": 15743699778,
+  "artifactSha256": "6f8d2b11b99d80d43c685a091fb547479cd07796a4bbceed99c8ae71d95a414d",
+  "signerSha256": "3d3045b10214de7fdc3f08c254a3475d95fa2294cd8fcfa5afcb768f46735599",
+  "previousNormal": "v0.15.229",
+  "notes": "Binary distribution descriptor. Exact artifact archive pinned by ID and SHA-256; publication separately verifies internal APK checksums, APK signing certificate and package/version. Approve-all review is independent of canonical occupancy; canonical bulk upload is missing-only. Clue editor initial/reset zoom uses common source reference. No Firebase rule changes, forced update or main branch edits."
+}
