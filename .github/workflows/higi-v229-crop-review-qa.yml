@@ -400,9 +400,17 @@ jobs:
           fi
           umask 077
           test -n "$HIGI_KEYSTORE_B64"
+          key="$RUNNER_TEMP/higi-original-signing.keystore"
+          printf '%s' "$HIGI_KEYSTORE_B64" | base64 -d > "$key"
+          test "$(stat -c %s "$key")" -ge 512
+          chmod 600 "$key"
+          # Validate the actual secret certificate before using it to sign anything.
+          keytool -exportcert -alias androiddebugkey -keystore "$key" -storepass android -file "$RUNNER_TEMP/higi-signing-cert.der"
+          printf '%s  %s\n' '3d3045b10214de7fdc3f08c254a3475d95fa2294cd8fcfa5afcb768f46735599' "$RUNNER_TEMP/higi-signing-cert.der" | sha256sum -c -
+          printf '%s  %s\n' 'c9f40fd08139e01093f871672b703ec6d37d403d' "$RUNNER_TEMP/higi-signing-cert.der" | sha1sum -c -
           mkdir -p "$HOME/.android"
-          printf '%s' "$HIGI_KEYSTORE_B64" | base64 -d > "$HOME/.android/debug.keystore"
-          test "$(stat -c %s "$HOME/.android/debug.keystore")" -ge 512
+          cp "$key" "$HOME/.android/debug.keystore"
+          echo "QA_ORIGINAL_KEYSTORE_CERTIFICATE_VERIFIED"
       - name: Build signed regular-channel APK after all offline checks pass
         shell: bash
         run: |
@@ -416,16 +424,32 @@ jobs:
           sdk="$ANDROID_HOME"
           aapt="$(find "$sdk/build-tools" -name aapt -type f | sort -V | tail -1)"
           signer="$(find "$sdk/build-tools" -name apksigner -type f | sort -V | tail -1)"
-          "$aapt" dump badging "$apk" > "$RUNNER_TEMP/normal-badging.txt"
+          # Gradle can select a different debug keystore on Linux. Explicitly sign
+          # the distribution APK with the independently verified original key.
+          "$signer" verify --print-certs "$apk" > "$RUNNER_TEMP/gradle-signature.txt"
+          grep -Ei 'certificate SHA-(1|256) digest:' "$RUNNER_TEMP/gradle-signature.txt" || true
+          signed="$RUNNER_TEMP/normal-signed.apk"
+          "$signer" sign --ks "$RUNNER_TEMP/higi-original-signing.keystore" \
+            --ks-key-alias androiddebugkey --ks-pass pass:android --key-pass pass:android \
+            --out "$signed" "$apk"
+          "$aapt" dump badging "$signed" > "$RUNNER_TEMP/normal-badging.txt"
           grep -F "package: name='com.example.hebrewcrossword' versionCode='379' versionName='0.15.229'" "$RUNNER_TEMP/normal-badging.txt"
-          "$aapt" dump permissions "$apk" | grep -F 'android.permission.INTERNET'
-          "$signer" verify --print-certs "$apk" > "$RUNNER_TEMP/normal-signature.txt"
-          grep -Fi 'certificate SHA-256 digest: 3d3045b10214de7fdc3f08c254a3475d95fa2294cd8fcfa5afcb768f46735599' "$RUNNER_TEMP/normal-signature.txt"
-          grep -Fi 'certificate SHA-1 digest: c9f40fd08139e01093f871672b703ec6d37d403d' "$RUNNER_TEMP/normal-signature.txt"
+          "$aapt" dump permissions "$signed" > "$RUNNER_TEMP/normal-permissions.txt"
+          grep -F 'android.permission.INTERNET' "$RUNNER_TEMP/normal-permissions.txt"
+          "$signer" verify --verbose --print-certs "$signed" > "$RUNNER_TEMP/normal-signature.txt" 2>&1
+          python - "$RUNNER_TEMP/normal-signature.txt" <<'PY'
+          import re,sys
+          from pathlib import Path
+          s=Path(sys.argv[1]).read_text()
+          for bits,want in [('256','3d3045b10214de7fdc3f08c254a3475d95fa2294cd8fcfa5afcb768f46735599'),('1','c9f40fd08139e01093f871672b703ec6d37d403d')]:
+              vals={m.replace(':','').lower() for m in re.findall(r'(?im)^.*?\bcertificate\s+SHA-?'+bits+r'\s+digest\s*:\s*([0-9a-f:]+)\s*$',s)}
+              print('QA_SIGNED_CERT_SHA'+bits,sorted(vals))
+              assert vals=={want},'INSTALLED_APP_CERTIFICATE_MISMATCH_SHA'+bits
+          PY
           out="$RUNNER_TEMP/higi-v229-normal"
           mkdir -p "$out"
-          cp "$apk" "$out/Higi-0.15.229.apk"
-          cp "$apk" "$out/Higi-latest.apk"
+          cp "$signed" "$out/Higi-0.15.229.apk"
+          cp "$signed" "$out/Higi-latest.apk"
           (cd "$out" && sha256sum Higi-0.15.229.apk Higi-latest.apk > SHA256SUMS.txt)
           echo "QA_NORMAL_SIGNED_APK_READY"
       - name: Preserve verified normal APK for release approval
@@ -440,3 +464,4 @@ jobs:
         shell: bash
         run: |
           rm -rf "$RUNNER_TEMP/higi-source" "$RUNNER_TEMP/higi-extracted" "$RUNNER_TEMP/android-ocr-baseline.txt"
+          rm -f "$RUNNER_TEMP/higi-original-signing.keystore" "$RUNNER_TEMP/higi-signing-cert.der" "$HOME/.android/debug.keystore"
