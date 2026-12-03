@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 app=com.example.hebrewcrossword
+qa_dir="$(cd "$(dirname "$0")" && pwd)"
+python "$qa_dir/compare-approved.py" --selftest
 adb shell svc wifi disable
 adb shell svc data disable
 adb install -t "$HIGI_ROOT/app/build/outputs/apk/debug/app-debug.apk"
@@ -32,6 +34,7 @@ for line in Path(sys.argv[1]).read_text(encoding='utf-8',errors='replace').split
         print('QA_STACK',t)
 PY
   report="$RUNNER_TEMP/report-$date.tsv"
+  regression=1
   if adb exec-out run-as "$app" cat "files/original-dekel-$date.tsv" > "$report" 2>/dev/null; then
     python - "$report" <<'PY'
 import re,sys
@@ -47,10 +50,15 @@ for line in Path(sys.argv[1]).read_text(encoding='utf-8',errors='replace').split
     if any(re.fullmatch(p,line) for p in patterns):print('QA_REPORT',line)
     else:print('QA_REPORT_LINE_REDACTED')
 PY
+    if python "$qa_dir/compare-approved.py" --date "$date" --report "$report"; then
+      regression=0
+    else
+      echo "QA_REFERENCE_REVIEW_REQUIRED $date"
+    fi
   else
     echo "QA_NO_REPORT $date"
   fi
-  if [ "$status" -ne 0 ] || ! grep -Eq 'OK \(1 test\)' "$log" || grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|INSTRUMENTATION_ABORTED|Process crashed' "$log"; then
+  if [ "$status" -ne 0 ] || [ "$regression" -ne 0 ] || ! grep -Eq 'OK \(1 test\)' "$log" || grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|INSTRUMENTATION_ABORTED|Process crashed' "$log"; then
     failed=$((failed+1))
     echo "QA_REAL_PAGE_FAILED $date"
     adb shell am force-stop "$app.test" || true
