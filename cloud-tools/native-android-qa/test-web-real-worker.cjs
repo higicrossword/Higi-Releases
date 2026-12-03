@@ -9,7 +9,7 @@ const bridge=require('./ocr-bridge.cjs');
 const sha=data=>crypto.createHash('sha256').update(data).digest('hex');
 const fixtures=path.join(process.env.HIGI_ROOT,'app/src/androidTest/assets/native-android-qa');
 const approved=JSON.parse(fs.readFileSync(path.join(__dirname,'approved-reference-20261203.json'),'utf8'));
-const expectedBridgeSha='3febe2b3568ce40891ca4f45c9d7e0297a9314184ab4c3a2c9224f031378c4e9';
+const expectedBridgeSha='784cd7cf6f5b36a980fad9afd3b5aadf80cf1fb30072a8757f44c5c125cf4b53';
 assert.equal(sha(fs.readFileSync(path.join(__dirname,'ocr-bridge.cjs'))),expectedBridgeSha);
 process.env.HIGI_OCR_WORKER=path.join(__dirname,'worker.py');
 process.env.HIGI_OCR_SERIAL=process.env.ANDROID_SERIAL||'emulator-5554';

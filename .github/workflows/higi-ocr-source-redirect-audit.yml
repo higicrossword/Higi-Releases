@@ -2,7 +2,7 @@ name: Higi Google Groups image redirect audit (read only)
 on:
   push:
     branches: ['qa/cloud-ocr-portability-20261202']
-    paths: ['.github/workflows/higi-ocr-source-redirect-audit.yml']
+    paths: ['.github/workflows/higi-ocr-source-redirect-audit.yml','cloud-tools/native-android-qa/ocr-bridge.cjs']
   workflow_dispatch:
 permissions:
   contents: read
@@ -25,6 +25,10 @@ jobs:
           const source=fs.readFileSync('cloud-tools/native-android-qa/test-web-real-worker.cjs','utf8');
           const urls=[...source.matchAll(/'(\d{8})':'(https:\/\/groups\.google\.com\/group\/tartey_mashma\/attach\/[^']+)'/g)];
           if(urls.length!==2)throw Error('EXPECTED_TWO_PINNED_URLS');
+          const expected={
+            '20261202':'ac283d5e0a92ad93d51ef72dba3872833306574b9c1274ba26844213d4c7e640',
+            '20261104':'c67321dd91b9ec440e72fd65650b22b24420ab6fe6576b6318376e9103805402'
+          };
           const known=new Set(['group','groups','tartey_mashma','attach','attachment','attachments','a','forum','d','msg','message','accounts','ServiceLogin','url','download']);
           function safeShape(u){
             return u.pathname.split('/').filter(Boolean).map(p=>known.has(p)?p:'[redacted]').slice(0,8).join('/');
@@ -47,13 +51,16 @@ jobs:
                   }
                   return res;
                 });
-                console.log('QA_DOWNLOAD_OK',date,crypto.createHash('sha256').update(data).digest('hex'));
+                const sha=crypto.createHash('sha256').update(data).digest('hex');
+                if(sha!==expected[date])throw Error('SOURCE_SHA_CHANGED');
+                console.log('QA_DOWNLOAD_OK',date,sha);
               }catch(e){
                 blocked++;
                 console.log('QA_DOWNLOAD_FAILED',date,e.message);
               }
             }
             console.log('QA_REDIRECT_AUDIT_COMPLETE',urls.length,'blocked',blocked);
+            if(blocked)process.exitCode=1;
           }
           main().catch(e=>{console.error(e.name);process.exitCode=1;});
           JS

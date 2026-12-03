@@ -18,7 +18,14 @@ function sourceUrl(raw){
   }catch{return null;}
 }
 function redirectedUrl(raw){
-  try{const u=new URL(raw);return u.protocol==='https:'&&!u.username&&!u.password&&!u.port&&!u.hash&&u.hostname==='groups.googleusercontent.com'?u:null;}catch{return null;}
+  try{
+    const u=new URL(raw);
+    if(u.protocol!=='https:'||u.username||u.password||u.port||u.hash)return null;
+    if(u.hostname==='groups.googleusercontent.com')return u;
+    // Observed and verified for both source attachments in the read-only redirect audit.
+    if(u.hostname==='13734057617616971302.googlegroups.com'&&/^\/attach\/[A-Za-z0-9_-]+\/[^/]+$/.test(u.pathname))return u;
+    return null;
+  }catch{return null;}
 }
 function eligibility(p){
   const m=/^YEDIOTH_WEDNESDAY_DEKEL:(\d{8})(?::v:[a-f0-9]{24})?$/.exec(p?.issueKey||'');
