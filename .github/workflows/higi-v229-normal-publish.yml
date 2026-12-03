@@ -18,8 +18,8 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       REPO: higicrossword/Higi-Releases
-      BUILD_RUN: '47133173562'
-      BUILD_SHA: 0f73dd3cb6d4ab66a357dc03afd57acba28806de
+      BUILD_RUN: '47135006608'
+      BUILD_SHA: 3e94760006e7d165e7eb8557bc4043b84939f3dd
       BUILD_BRANCH: 'qa/cloud-ocr-portability-20261202'
       SIGNER_SHA: 3d3045b10214de7fdc3f08c254a3475d95fa2294cd8fcfa5afcb768f46735599
       VERSION: '0.15.229'
