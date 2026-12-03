@@ -1,0 +1,59 @@
+name: Higi Google Groups image redirect audit (read only)
+on:
+  push:
+    branches: ['qa/cloud-ocr-portability-20261202']
+    paths: ['.github/workflows/higi-ocr-source-redirect-audit.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  inspect:
+    if: github.repository == 'higicrossword/Higi-Releases' && github.ref == 'refs/heads/qa/cloud-ocr-portability-20261202'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Inspect exact Node downloader redirect targets without following unknown hosts
+        shell: bash
+        run: |
+          node <<'JS'
+          const fs=require('node:fs');
+          const bridge=require('./cloud-tools/native-android-qa/ocr-bridge.cjs');
+          const crypto=require('node:crypto');
+          const source=fs.readFileSync('cloud-tools/native-android-qa/test-web-real-worker.cjs','utf8');
+          const urls=[...source.matchAll(/'(\d{8})':'(https:\/\/groups\.google\.com\/group\/tartey_mashma\/attach\/[^']+)'/g)];
+          if(urls.length!==2)throw Error('EXPECTED_TWO_PINNED_URLS');
+          const known=new Set(['group','groups','tartey_mashma','attach','attachment','attachments','a','forum','d','msg','message','accounts','ServiceLogin','url','download']);
+          function safeShape(u){
+            return u.pathname.split('/').filter(Boolean).map(p=>known.has(p)?p:'[redacted]').slice(0,8).join('/');
+          }
+          async function main(){
+            let blocked=0;
+            for(const [,date,url] of urls){
+              try{
+                const data=await bridge.fetchImage(url,async(u,options)=>{
+                  const res=await fetch(u,options);
+                  const loc=res.headers.get('location');
+                  if(loc){
+                    const target=new URL(loc,u);
+                    console.log('QA_REDIRECT',date,'status='+res.status,'host='+target.hostname,
+                      'https='+(target.protocol==='https:'),'defaultPort='+(!target.port),
+                      'credentials='+!!(target.username||target.password),'fragment='+!!target.hash,
+                      'pathShape='+safeShape(target),'queryKeys='+[...target.searchParams.keys()].map(k=>/^[a-zA-Z0-9_-]{1,32}$/.test(k)?k:'redacted').join(','));
+                  }else{
+                    console.log('QA_HTTP_RESPONSE',date,res.status,'host='+u.hostname,'mime='+String(res.headers.get('content-type')||'').split(';')[0]);
+                  }
+                  return res;
+                });
+                console.log('QA_DOWNLOAD_OK',date,crypto.createHash('sha256').update(data).digest('hex'));
+              }catch(e){
+                blocked++;
+                console.log('QA_DOWNLOAD_FAILED',date,e.message);
+              }
+            }
+            console.log('QA_REDIRECT_AUDIT_COMPLETE',urls.length,'blocked',blocked);
+          }
+          main().catch(e=>{console.error(e.name);process.exitCode=1;});
+          JS
