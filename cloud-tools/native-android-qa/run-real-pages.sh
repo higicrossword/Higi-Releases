@@ -71,3 +71,35 @@ PY
 done
 echo "QA_REAL_PAGE_TOTAL 2 FAILED $failed"
 test "$failed" -eq 0
+
+# Test the server worker with the same real source bytes supplied at runtime,
+# not read from the test APK assets. Compare to the exact visual baseline.
+export ANDROID_SERIAL="${ANDROID_SERIAL:-emulator-5554}"
+python - "$qa_dir" "$HIGI_ROOT" "$ANDROID_SERIAL" <<'PY'
+import importlib.util,json,os,sys,tempfile
+from pathlib import Path
+qa,root,serial=Path(sys.argv[1]),Path(sys.argv[2]),sys.argv[3]
+spec=importlib.util.spec_from_file_location("worker",qa/"worker.py")
+worker=importlib.util.module_from_spec(spec);spec.loader.exec_module(worker)
+fixtures=root/"app/src/androidTest/assets/native-android-qa"
+seen=set()
+for row in (fixtures/"manifest.tsv").read_text(encoding="utf-8").splitlines():
+    date,name,sha,title,key,blocked=row.split("\t")
+    req=dict(date=date,sourceSha256=sha,title=title,issueKey=key,blocked=blocked)
+    data=(fixtures/name).read_bytes()
+    # Verify invalid inputs are rejected before any emulator call.
+    wrong=dict(req,sourceSha256="0"*64)
+    try:
+        worker.validate_request(wrong,data)
+    except ValueError as e:
+        assert str(e)=="SOURCE_SHA_MISMATCH"
+    else:
+        raise AssertionError("wrong source accepted")
+    result=worker.run_request(req,data,serial)
+    assert result["status"]=="COMPLETE_REVIEW_ONLY"
+    assert worker.geometry.compare(worker.geometry.load_reference(date),result)==[]
+    seen.add(date)
+    print("QA_DYNAMIC_REFERENCE_MATCH",date,"16/16","EXACT_PIXELS",flush=True)
+assert seen=={"20261202","20261104"}
+print("QA_DYNAMIC_RUNTIME_INPUT_32_OF_32_OK",flush=True)
+PY
