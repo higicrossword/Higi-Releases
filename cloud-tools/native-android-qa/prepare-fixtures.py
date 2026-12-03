@@ -25,6 +25,10 @@ assert not ASSETS.exists() and not TEST.exists()
 ASSETS.mkdir(parents=True)
 TEST.parent.mkdir(parents=True,exist_ok=True)
 shutil.copyfile(HERE/TEST.name,TEST)
+dynamic=TEST.with_name("ServerOcrRequestTest.kt")
+if (HERE/dynamic.name).is_file():
+    assert not dynamic.exists()
+    shutil.copyfile(HERE/dynamic.name,dynamic)
 rows=[]
 for date,sha,title,key,url in FIXTURES:
     name=date+'.jpg'
