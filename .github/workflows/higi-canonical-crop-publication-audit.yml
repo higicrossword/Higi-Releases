@@ -287,6 +287,76 @@ jobs:
               if writes: print('CROP_AUDIT_WRITE_CLASS',p.name,'fields='+','.join(hits),'writeApis='+','.join(writes))
           print('CROP_AUDIT_COMPLETE_READ_ONLY')
           PY
+      - name: Trace missing crop publication guards and test coverage
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - "$HIGI_ROOT" <<'PY'
+          from pathlib import Path
+          import re, sys, hashlib
+          root=Path(sys.argv[1])
+          src=root/'app/src/main/java/com/example/hebrewcrossword'
+          # Analyze exact restored source locally. Emit only bounded, redacted
+          # control flow and field identifiers, not source archives or literal data.
+          names=('enqueueMissingCanonicalCrops','publishMissingOcrCrops',
+                 'publishAdminReviewedOcrCrops','enrichClueGeometry',
+                 'publishCanonicalIfComplete','canonicalGeometryForSource')
+          def clean(s):
+              # Keep the handful of known canonical schema field names; redact
+              # arbitrary quoted strings including logs, URLs, ids and secrets.
+              fields={'clueRegions','clueRegionLines','clueRegionEvidence',
+                      'clueRegionEdits','clueApprovals','clueRegionSchema',
+                      'clueRegionsRevision','sourceImageUrl','gridSignature',
+                      'schema','parserSchema','issueKey','revision','clues',
+                      'canonicalPuzzles','updatedAt'}
+              s=re.sub(r'"(?:\\.|[^"\\])*"',lambda m:m.group() if m.group()[1:-1] in fields else '"[redacted]"',s)
+              if re.search(r'(?i)password|secret|api.?key|bearer|private.?key|https?://|token',s):return '[redacted sensitive line]'
+              return s.strip()[:250]
+          def block(s,name):
+              m=re.search(r'(?m)^[ \t]*(?:(?:private|internal|public|protected|suspend|inline|override)\s+)*fun\s+'+name+r'\s*\(',s)
+              if not m:return None
+              start=m.start()
+              # The next declaration at the same or shallower indentation.
+              indent=len(m.group(0))-len(m.group(0).lstrip(' \t'))
+              end=len(s)
+              for n in re.finditer(r'(?m)^[ \t]*(?:(?:private|internal|public|protected|suspend|inline|override)\s+)*fun\s+\w+\s*\(',s[m.end():]):
+                  if len(n.group(0))-len(n.group(0).lstrip(' \t'))<=indent:
+                      end=m.end()+n.start();break
+              return start,s[start:end]
+          for file in ('MainActivity.kt','CanonicalPuzzleCloud.kt'):
+              p=src/file; s=p.read_text(encoding='utf-8')
+              print('CROP_TRACE_SHA',file,hashlib.sha256(p.read_bytes()).hexdigest())
+              for name in names:
+                  b=block(s,name)
+                  if b:
+                      start,body=b
+                      lines=body.splitlines()
+                      print('CROP_TRACE_METHOD',file,name,'lines',len(lines))
+                      # Retain decision statements, publish call arguments, callback
+                      # and write/commit guards; omit unrelated UI and clue text.
+                      rx=re.compile(r'\b(?:if|else|when|return|runTransaction|onComplete|committed|callback|publishMissingOcrCrops|publishAdminReviewedOcrCrops|enqueueMissingCanonicalCrops|runForSource|sourceIdentity|clueRegion\w*|approvedClueKeys|isAdmin|authenticat\w*|addOnSuccessListener|addOnFailureListener|retry|trustedClue\w*|pending|Transaction\.(?:abort|success)|filterKeys|filterNot|containsKey)\b')
+                      base=s.count('\n',0,start)+1
+                      selected=set(range(min(18,len(lines))))
+                      for i,l in enumerate(lines):
+                          if rx.search(l):
+                              selected.add(i)
+                              if any(q in l for q in ('publishMissingOcrCrops','publishAdminReviewedOcrCrops','onComplete','callback','runTransaction')):
+                                  selected.update(range(i,min(i+4,len(lines))))
+                      for i in sorted(selected)[:180]:
+                          if lines[i].lstrip().startswith(('//','/*','*')):continue
+                          print('CROP_TRACE',file,name,base+i,clean(lines[i]))
+              for n,line in enumerate(s.splitlines(),1):
+                  if any(re.search(r'\b'+x+r'\s*\(',line) for x in names):
+                      print('CROP_CALLSITE',file,n,clean(line))
+          for testroot in (root/'app/src/test',root/'app/src/androidTest'):
+              if not testroot.exists():continue
+              for p in sorted(testroot.rglob('*.kt')):
+                  s=p.read_text(encoding='utf-8')
+                  if not re.search(r'(?i)publishMissingOcrCrops|publishAdminReviewedOcrCrops|Canonical.*(?:Crop|Geometry)|(?:Crop|Geometry).*Canonical|ClueRegionEvidence|ClueGeometryEvidence',s):continue
+                  methods=re.findall(r'@Test\s+(?:public\s+)?fun\s+(\w+)',s)
+                  print('CROP_TEST_COVERAGE',p.name,','.join(methods[:40]))
+          print('CROP_TRACE_COMPLETE_READ_ONLY')
+          PY
       - name: Remove disposable source without uploading artifacts
         if: always()
         shell: bash
