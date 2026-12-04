@@ -1,0 +1,155 @@
+name: Higi 0.15.231 - publish verified normal candidate
+on:
+  push:
+    branches: ['qa/v0.15.231-pressreader-boundary']
+    paths: ['.github/workflows/higi-v231-normal-publish.yml']
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: write
+  statuses: write
+concurrency:
+  group: higi-normal-release-publication
+  cancel-in-progress: false
+jobs:
+  publish-normal:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 80
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: higicrossword/Higi-Releases
+      BUILD_RUN: '47344571715'
+      BUILD_SHA: 13eb38da380b03c75efaa10a58e3221f3ca98247
+      BUILD_BRANCH: 'qa/v0.15.231-pressreader-boundary'
+      DISTRIBUTION_SHA: 46329cec096b30f14f8e9c14522f2bf628383835
+      DISTRIBUTION_BRANCH: 'distribution/v0.15.231'
+      EXPECTED_ARTIFACT_ID: '15847981064'
+      EXPECTED_ARTIFACT_SHA: 4507c420580e9d61a3937080bb9a67a79695bb5361c3b87caf075251e0029f76
+      SIGNER_SHA: 3d3045b10214de7fdc3f08c254a3475d95fa2294cd8fcfa5afcb768f46735599
+      VERSION: '0.15.231'
+      CODE: '381'
+      TAG: v0.15.231
+      PREVIOUS_TAG: v0.15.230
+    steps:
+      - name: Report publication run
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api --method POST "repos/$REPO/statuses/$GITHUB_SHA" -f state=pending -f context=higi-v231-normal-publish -f target_url="$GITHUB_SERVER_URL/$REPO/actions/runs/$GITHUB_RUN_ID" -f description="Waiting for exact normal QA run"
+      - name: Require exact candidate build, unit tests, OCR regression and signed APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          for attempt in $(seq 1 140); do
+            gh api "repos/$REPO/actions/runs/$BUILD_RUN" > "$RUNNER_TEMP/build.json"
+            jq -e --arg sha "$BUILD_SHA" --arg branch "$BUILD_BRANCH" '.head_sha==$sha and .head_branch==$branch' "$RUNNER_TEMP/build.json"
+            status=$(jq -r .status "$RUNNER_TEMP/build.json")
+            if [ "$status" = completed ]; then
+              jq -e '.conclusion=="success"' "$RUNNER_TEMP/build.json"
+              gh api "repos/$REPO/actions/runs/$BUILD_RUN/jobs?per_page=100" | jq -e '[.jobs[]|select(.name=="android-offline-baseline" and .conclusion=="success")|.steps[]|select((.name=="Apply compact review UI and unified scale to exact tested source" or .name=="Recover textual annotations between enumeration and explicit next clue marker" or .name=="Run canonical crop retry policy and existing backfill regression tests" or .name=="Run original Android OCR on both verified real pages" or .name=="Build signed regular-channel APK after all offline checks pass" or .name=="Preserve verified normal APK for release approval") and .conclusion=="success")]|length==6'
+              exit 0
+            fi
+            sleep 30
+          done
+          echo "Timed out waiting for QA; no release"
+          exit 1
+      - name: Verify signed normal APK from exact successful run
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/higi-normal"
+          mkdir -p "$work/out"
+          gh api "repos/$REPO/actions/runs/$BUILD_RUN/artifacts?per_page=100" > "$work/artifacts.json"
+          jq -e '[.artifacts[]|select(.name=="Higi-0.15.231-normal-validated" and .expired==false)]|length==1' "$work/artifacts.json"
+          jq -e '.artifacts[]|select(.name=="Higi-0.15.231-normal-validated" and .expired==false)' "$work/artifacts.json" > "$work/artifact.json"
+          id=$(jq -er .id "$work/artifact.json")
+          digest=$(jq -er '.digest|select(test("^sha256:[0-9a-f]{64}$"))|sub("^sha256:";"")' "$work/artifact.json")
+          test "$id" = "$EXPECTED_ARTIFACT_ID"
+          test "$digest" = "$EXPECTED_ARTIFACT_SHA"
+          curl --fail --silent --show-error --location --retry 3 --header "Authorization: Bearer $GH_TOKEN" --header 'Accept: application/vnd.github+json' --output "$work/artifact.zip" "https://api.github.com/repos/$REPO/actions/artifacts/$id/zip"
+          printf '%s  %s\n' "$digest" "$work/artifact.zip" | sha256sum -c -
+          python3 - "$work" <<'PY'
+          import hashlib,pathlib,sys,zipfile
+          p=pathlib.Path(sys.argv[1])
+          names={'Higi-0.15.231.apk','Higi-latest.apk','SHA256SUMS.txt'}
+          with zipfile.ZipFile(p/'artifact.zip') as z:
+              assert set(z.namelist())==names
+              assert z.testzip() is None
+              checks=dict((name,sha) for sha,name in (line.split() for line in z.read('SHA256SUMS.txt').decode().splitlines() if line.strip()))
+              assert set(checks)==names-{'SHA256SUMS.txt'}
+              for name,sha in checks.items():
+                  assert 1000000<=z.getinfo(name).file_size<=200000000
+                  assert hashlib.sha256(z.read(name)).hexdigest()==sha
+              assert z.read('Higi-0.15.231.apk')==z.read('Higi-latest.apk')
+              (p/'candidate.apk').write_bytes(z.read('Higi-0.15.231.apk'))
+          PY
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          test -n "$sdk"
+          aapt=$(find "$sdk/build-tools" -name aapt -type f | sort -V | tail -n 1)
+          signer=$(find "$sdk/build-tools" -name apksigner -type f | sort -V | tail -n 1)
+          test -x "$aapt"; test -x "$signer"
+          "$aapt" dump badging "$work/candidate.apk" > "$work/badging.txt"
+          grep -F "package: name='com.example.hebrewcrossword' versionCode='$CODE' versionName='$VERSION'" "$work/badging.txt"
+          "$signer" verify --verbose --print-certs "$work/candidate.apk" > "$work/signature.txt" 2>&1
+          python3 - "$work" <<'PY'
+          import hashlib,os,pathlib,re,sys
+          p=pathlib.Path(sys.argv[1]); out=p/'out'; env=os.environ
+          txt=(p/'signature.txt').read_text()
+          digs={m.replace(':','').lower() for m in re.findall(r'(?im)^.*?\bcertificate\s+SHA-?256\s+digest\s*:\s*([0-9a-f:]+)\s*$',txt)}
+          assert digs=={env['SIGNER_SHA']},digs
+          apk=(p/'candidate.apk').read_bytes()
+          h=hashlib.sha256(apk).hexdigest()
+          names=[f"Higi-{env['VERSION']}.apk","Higi-latest.apk"]
+          for name in names: (out/name).write_bytes(apk)
+          (out/'SHA256SUMS.txt').write_text(''.join(f'{h}  {n}\n' for n in names),encoding='utf-8')
+          (p/'notes.txt').write_text(f"Higi {env['VERSION']} (normal release)\n\nBuild {env['CODE']}\nAPK SHA-256: {h}\nSigner SHA-256: {env['SIGNER_SHA']}\n\nPressReader Israel Hayom: recover missing clue boundaries after textual parenthetical annotations; preserve the annotation, answer lengths and existing grid verification. Six new regression tests, all existing JVM tests and offline OCR regression passed. Retains v230 functionality. No Firebase rules, canonical database, or forced minimum-version changes.\n",encoding='utf-8')
+          print('APK SHA-256:',h)
+          PY
+          (cd "$work/out" && sha256sum * > "$work/asset-digests.txt")
+      - name: Publish draft only after verification, then promote normal latest
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/higi-normal"
+          gh api "repos/$REPO/releases/latest" > "$work/previous.json"
+          jq -e --arg tag "$PREVIOUS_TAG" '.tag_name==$tag and .draft==false and .prerelease==false' "$work/previous.json"
+          gh api --paginate "repos/$REPO/releases?per_page=100" --jq '.[].tag_name' > "$work/tags"
+          if grep -Fxq "$TAG" "$work/tags"; then echo "Refusing to overwrite existing release"; exit 1; fi
+          gh api "repos/$REPO/git/matching-refs/tags/$TAG" --jq '.[].ref' > "$work/refs"
+          if grep -Fxq "refs/tags/$TAG" "$work/refs"; then echo "Refusing to overwrite existing tag"; exit 1; fi
+          echo "Checking distribution descriptor and exact approved APK provenance"
+          gh api "repos/$REPO/git/ref/heads/$DISTRIBUTION_BRANCH" | jq -e --arg sha "$DISTRIBUTION_SHA" '.object.sha==$sha'
+          gh api "repos/$REPO/compare/main...$DISTRIBUTION_SHA" | jq -e '[.files[]|select(.filename|startswith(".github/workflows/"))]|length==0'
+          gh api "repos/$REPO/contents/cloud-releases/v0.15.231.json?ref=$DISTRIBUTION_SHA" --jq .content | base64 -d > "$work/distribution.json"
+          jq -e --arg sha "$BUILD_SHA" --arg run "$BUILD_RUN" --arg version "$VERSION" --arg code "$CODE" --arg artifact "$EXPECTED_ARTIFACT_ID" --arg digest "$EXPECTED_ARTIFACT_SHA" --arg signer "$SIGNER_SHA" '.distributionOnly==true and .sourceBuildCommit==$sha and (.sourceBuildRun|tostring)==$run and .version==$version and (.versionCode|tostring)==$code and (.artifactId|tostring)==$artifact and .artifactSha256==$digest and .signerSha256==$signer' "$work/distribution.json"
+          printf '\nDistribution tag identifies a binary release descriptor (not a source checkout).\nExact build commit: %s\nExact successful build run: https://github.com/%s/actions/runs/%s\nDistribution descriptor: %s\n' "$BUILD_SHA" "$REPO" "$BUILD_RUN" "$DISTRIBUTION_SHA" >> "$work/notes.txt"
+          gh release create "$TAG" "$work/out/Higi-$VERSION.apk" "$work/out/Higi-latest.apk" "$work/out/SHA256SUMS.txt" --repo "$REPO" --draft --latest=false --target "$DISTRIBUTION_SHA" --title "Higi $VERSION" --notes-file "$work/notes.txt"
+          gh api --paginate "repos/$REPO/releases?per_page=100" --jq ".[] | select(.tag_name == \"$TAG\")" > "$work/draft.json"
+          jq -e --arg tag "$TAG" '.tag_name==$tag and .draft==true and .prerelease==false and (.assets|length)==3' "$work/draft.json"
+          while read -r sha name; do
+            id=$(jq -er --arg n "$name" --arg d "sha256:$sha" '.assets[]|select(.name==$n and .digest==$d and .state=="uploaded")|.id' "$work/draft.json")
+            curl --fail --silent --show-error --location --retry 3 --header "Authorization: Bearer $GH_TOKEN" --header 'Accept: application/octet-stream' --output "$work/verify-$name" "https://api.github.com/repos/$REPO/releases/assets/$id"
+            printf '%s  %s\n' "$sha" "$work/verify-$name" | sha256sum -c -
+          done < "$work/asset-digests.txt"
+          test "$(gh api "repos/$REPO/releases/latest" --jq .tag_name)" = "$PREVIOUS_TAG"
+          gh release edit "$TAG" --repo "$REPO" --draft=false --latest
+          for attempt in $(seq 1 12); do
+            gh api "repos/$REPO/releases/latest" > "$work/latest.json"
+            if jq -e --arg tag "$TAG" --arg apk "Higi-$VERSION.apk" '.tag_name==$tag and .draft==false and .prerelease==false and ([.assets[]|select(.name==$apk or .name=="Higi-latest.apk" or .name=="SHA256SUMS.txt")|select(.state=="uploaded")]|length)==3' "$work/latest.json"; then
+              gh release download "$TAG" --repo "$REPO" --pattern Higi-latest.apk --dir "$work/public-check"
+              cmp "$work/out/Higi-latest.apk" "$work/public-check/Higi-latest.apk"
+              echo "NORMAL UPDATE READY: https://github.com/$REPO/releases/tag/$TAG"
+              exit 0
+            fi
+            sleep 5
+          done
+          exit 1
+      - name: Report final publication status
+        if: ${{ always() }}
+        env:
+          JOB_STATUS: ${{ job.status }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$JOB_STATUS" in success) state=success;; failure) state=failure;; *) state=error;; esac
+          gh api --method POST "repos/$REPO/statuses/$GITHUB_SHA" -f state="$state" -f context=higi-v231-normal-publish -f target_url="$GITHUB_SERVER_URL/$REPO/actions/runs/$GITHUB_RUN_ID" -f description="Normal distribution $JOB_STATUS"
