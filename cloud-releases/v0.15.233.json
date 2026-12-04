@@ -1,0 +1,14 @@
+{
+  "channel": "normal",
+  "version": "0.15.233",
+  "versionCode": 383,
+  "packageName": "com.example.hebrewcrossword",
+  "distributionOnly": true,
+  "sourceBuildCommit": "e92087cbb6963a95627f8f0a361777f02133ba23",
+  "sourceBuildRun": 47425546241,
+  "artifactId": 15891284217,
+  "artifactSha256": "b918769e1762b40d8b683708c400fbdf2ed9b3ff6c81c5811b82fe923d0c46a7",
+  "signerSha256": "3d3045b10214de7fdc3f08c254a3475d95fa2294cd8fcfa5afcb768f46735599",
+  "previousNormal": "v0.15.232",
+  "notes": "Binary distribution descriptor for exact QA-validated normal signed artifact. Explicit administrator Birman-only read-only PressReader diagnostic, source/grid and clue comparison without local or canonical mutation. Preserves v231 annotated boundary and v232 timeout retry. 176 JVM tests passed, 32 Android OCR crops verified, web worker generated 31/31 and preserved 1/1 with zero writes. No Firebase rules, canonical database or forced minimum-version changes."
+}
