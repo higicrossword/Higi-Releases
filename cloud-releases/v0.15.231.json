@@ -1,0 +1,14 @@
+{
+  "channel": "normal",
+  "version": "0.15.231",
+  "versionCode": 381,
+  "packageName": "com.example.hebrewcrossword",
+  "distributionOnly": true,
+  "sourceBuildCommit": "13eb38da380b03c75efaa10a58e3221f3ca98247",
+  "sourceBuildRun": 47344571715,
+  "artifactId": 15847981064,
+  "artifactSha256": "4507c420580e9d61a3937080bb9a67a79695bb5361c3b87caf075251e0029f76",
+  "signerSha256": "3d3045b10214de7fdc3f08c254a3475d95fa2294cd8fcfa5afcb768f46735599",
+  "previousNormal": "v0.15.230",
+  "notes": "Binary distribution descriptor; exact tested normal signed artifact. Recover explicit PressReader clue boundaries after textual parenthetical annotations; preserve annotations, numeric lengths, existing grid validation, and existing v230 behavior. Six new JVM regression tests passed; existing JVM tests and offline OCR regression passed. No Firebase rule, canonical database or forced minimum-version changes."
+}
