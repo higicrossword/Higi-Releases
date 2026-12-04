@@ -1,0 +1,14 @@
+{
+  "channel": "normal",
+  "version": "0.15.232",
+  "versionCode": 382,
+  "packageName": "com.example.hebrewcrossword",
+  "distributionOnly": true,
+  "sourceBuildCommit": "1c367ddb7f390404663af45ed4040bf14f326ccd",
+  "sourceBuildRun": 47367319024,
+  "artifactId": 15858596255,
+  "artifactSha256": "2d5cc43bd7579f826bd27173de917f8fc95c24c447766fe5527e5699ed5305b7",
+  "signerSha256": "3d3045b10214de7fdc3f08c254a3475d95fa2294cd8fcfa5afcb768f46735599",
+  "previousNormal": "v0.15.231",
+  "notes": "Binary distribution descriptor for exact QA-validated normal signed artifact. One read-only PressReader retry after socket timeout, stage diagnostics without URLs or tokens, preserve v231 annotation boundary handling, and existing verification before writes. 168 JVM tests passed including 7 retry and 6 annotated boundary regressions; offline original OCR on two real pages passed. No Firebase rules, canonical database or forced minimum-version changes."
+}
