@@ -1,0 +1,14 @@
+{
+  "channel": "normal",
+  "version": "0.15.234",
+  "versionCode": 384,
+  "packageName": "com.example.hebrewcrossword",
+  "distributionOnly": true,
+  "sourceBuildCommit": "feba5485b4492e6dab7016b81b985a0604c1d066",
+  "sourceBuildRun": 47498094201,
+  "artifactId": 15923189509,
+  "artifactSha256": "52e40fb3897fcdf7dcd6decd259f180e9ea3c81cd7c3d087d560278f6180e384",
+  "signerSha256": "3d3045b10214de7fdc3f08c254a3475d95fa2294cd8fcfa5afcb768f46735599",
+  "previousNormal": "v0.15.233",
+  "notes": "Exact QA-validated normal signed artifact. Explicit PressReader wording review of existing Birman puzzles with protected manual/approved clues and transactional revision checks. No automatic canonical writes; explicit administrator selection and confirmation required. 186 JVM tests passed including 10 review policy tests, Android OCR 32/32, web worker 31/31 generated and 1/1 preserved with zero writes. Live review/commit awaits device validation. No Firebase rules or minimum-version changes."
+}
