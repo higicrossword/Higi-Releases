@@ -28,6 +28,7 @@ internal class PersonalProgressSync(
     private var generation=0
     private var verifyToken=0L
     private var retryCount=0
+    private var queueReady=false
     private var cells:DatabaseReference?=null
     private var canonical:DatabaseReference?=null
     private var connection:DatabaseReference?=null
@@ -60,7 +61,7 @@ internal class PersonalProgressSync(
             fail(next,"QUEUE_READ_FAILED","שמירת ההתקדמות בענן אינה זמינה; התשבץ נשאר שמור במכשיר.")
             return
         }
-        pending=restored
+        pending=restored;queueReady=true
         trace("ACTIVATE",next,"grid=${signatureTag(signature)} queued=${pending.size}")
         val g=generation
         val db=FirebaseDatabase.getInstance("https://higi-8b169-default-rtdb.europe-west1.firebasedatabase.app")
@@ -156,7 +157,7 @@ internal class PersonalProgressSync(
 
     fun offerVerified(verified:Map<String,String>){
         val s=scope?:return
-        if(!stillEnabled(s))return
+        if(!stillEnabled(s)||!queueReady)return
         val next=PersonalProgressPolicy.mergePending(pending,verified,known)
         if(next!=pending){
             val before=pending.size
@@ -173,7 +174,7 @@ internal class PersonalProgressSync(
         detachCells()
         connectionListener?.let{connection?.removeEventListener(it)}
         connectionListener=null;connection=null;cells=null;canonical=null;scope=null
-        signature="";connected=false;loaded=false;checking=false;blocked=false;retryCount=0
+        signature="";connected=false;loaded=false;checking=false;blocked=false;retryCount=0;queueReady=false
         known=emptyMap();pending=emptyMap();inFlight=emptyMap()
         // Never purge global Firebase writes or old revision queues.
     }
@@ -227,7 +228,7 @@ internal class PersonalProgressSync(
     private fun flush(){
         val s=scope?:return
         val target=cells?:return
-        if(!connected||!loaded||blocked||inFlight.isNotEmpty()||!stillEnabled(s))return
+        if(!queueReady||!connected||!loaded||blocked||inFlight.isNotEmpty()||!stillEnabled(s))return
         val uid=runCatching{FirebaseAuth.getInstance().currentUser?.uid}.getOrNull()
         if(uid!=s.uid){
             fail(s,"ACCOUNT_CHANGED","חשבון הסנכרון השתנה; ההתקדמות נשמרת מקומית.")
