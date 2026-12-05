@@ -104,7 +104,7 @@ head='''        var diagnosticStage="local-preflight"
             done(result)
         }
 '''
-part=once(part,'        if(board.crossword!==cw)',head+'        if(board.crossword!==cw)')
+part=once(part,'\n        if(board.crossword!==cw)','\n'+head+'        if(board.crossword!==cw)')
 for anchor,stage in [
     ('        if(baseline.clueRevision==null || baseline.regionRevision==null){','missing-editor-baseline'),
     ('        canonicalForLocalEdit(issue,record){ published ->','canonical-lookup'),
@@ -127,7 +127,7 @@ head='''        var diagnosticStage="local-preflight"
             done(result)
         }
 '''
-part=once(part,'        if(board.crossword!==cw)',head+'        if(board.crossword!==cw)')
+part=once(part,'\n        if(board.crossword!==cw)','\n'+head+'        if(board.crossword!==cw)')
 part=once(part,'        canonicalCloud.fetchCompatible(issue,','        diagnosticStage="canonical-lookup"\n        canonicalCloud.fetchCompatible(issue,')
 part=once(part,'                if(canonical==null || canonical.gridSignature!=AnswerChecking.signature(cw)){','                diagnosticStage=if(canonical==null)"canonical-unavailable" else "grid-check"\n                if(canonical==null || canonical.gridSignature!=AnswerChecking.signature(cw)){')
 part=once(part,'                canonicalCloud.setClueAndCropApproval(','                diagnosticStage="canonical-approval-transaction"\n                canonicalCloud.setClueAndCropApproval(')
