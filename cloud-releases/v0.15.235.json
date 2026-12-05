@@ -1,0 +1,14 @@
+{
+  "channel": "normal",
+  "version": "0.15.235",
+  "versionCode": 385,
+  "packageName": "com.example.hebrewcrossword",
+  "distributionOnly": true,
+  "sourceBuildCommit": "6e33f130b048f8dd204f984d5d16e81cf02c5e1a",
+  "sourceBuildRun": 47516019652,
+  "artifactId": 15931132399,
+  "artifactSha256": "a7182f0433d7152cb953c1b32041d0c45b64f765f46415507e78c3778071d169",
+  "signerSha256": "3d3045b10214de7fdc3f08c254a3475d95fa2294cd8fcfa5afcb768f46735599",
+  "previousNormal": "v0.15.234",
+  "notes": "Exact QA-validated signed normal candidate: retry read-only PressReader discovery after socket timeout; reuse only matching verified source for five minutes; reject mismatched grids; retain protected review and transactional guards; add clue save and approval diagnostics. 198 JVM tests passed, both real-page Android OCR and web worker checks passed (31/31 generated, 1/1 preserved, zero writes). No Firebase rules or forced minimum-version changes. PersonalProgressSync warning origin identified but sync behavior unchanged; live-device validation pending."
+}
