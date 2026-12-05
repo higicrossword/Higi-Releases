@@ -1,0 +1,966 @@
+name: Higi 0.15.235 - verified PressReader source reuse and save diagnostics normal candidate
+on:
+  push:
+    branches: ['qa/v0.15.235-source-reliability']
+    paths: ['.github/workflows/higi-v235-reliability-build.yml']
+  workflow_dispatch:
+permissions:
+  # Required by GitHub for visibility of the existing draft release.
+  contents: write
+  actions: read
+concurrency:
+  group: higi-v235-reliability-build
+  cancel-in-progress: false
+jobs:
+  android-offline-baseline:
+    if: github.repository == 'higicrossword/Higi-Releases' && github.ref == 'refs/heads/qa/v0.15.235-source-reliability'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    env:
+      REPO: higicrossword/Higi-Releases
+      GH_TOKEN: ${{ github.token }}
+      BASELINE_TAG: v0.15.175
+      BASELINE_ASSET: HebrewCrosswordApp_v0.15.175_SOURCE.zip
+      BASELINE_SHA256: AD14647EDF7FACD1D20309CFD2AE48CCA779288AD06488C4D80B2404D8933DD7
+      HIGI_VERSION: '0.15.235'
+      HIGI_CODE: '385'
+      V218_SHA256: 2fbfdd46680c4a092170d9146f4242bd9f7d1eac4f72122b617d84ed52c2b2af
+      V219_SHA256: 6951a422c6767bbbfd75824d68e080388b5e4d7bd03ef37436e240e4984e5ab9
+    steps:
+      - name: Checkout exact candidate branch
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Require the sealed candidate patch before downloading source
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (!(Test-Path 'Higi_v0.15.219_candidate_patch.txt' -PathType Leaf)) { throw 'Upload the sealed v219 candidate patch file to this branch' }
+          # Windows checkout may translate LF to CRLF; verify the original LF text.
+          $candidateText = [IO.File]::ReadAllText((Join-Path $env:GITHUB_WORKSPACE 'Higi_v0.15.219_candidate_patch.txt')).Replace("`r`n","`n")
+          $candidateHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($candidateText))).ToLowerInvariant()
+          Write-Host "Normalized candidate SHA256: $candidateHash"
+          if ($candidateHash -ne 'feaac0588dfa707d6e6bff35d47abce8c9e73a8e5180b93cc3b0cb0bebe0c390') { throw 'Candidate text file SHA mismatch' }
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Download pinned draft baseline (read only)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $src = Join-Path $env:RUNNER_TEMP 'higi-source'
+          New-Item -ItemType Directory -Force -Path $src | Out-Null
+          $release = $null
+          for ($page = 1; $page -le 20; $page++) {
+            $raw = (& gh api "repos/$env:REPO/releases?per_page=100&page=$page" | Out-String)
+            if ($LASTEXITCODE -ne 0) { throw 'Failed listing releases' }
+            $items = @(($raw | ConvertFrom-Json))
+            $matches = @($items | Where-Object { $_.tag_name -eq $env:BASELINE_TAG })
+            if ($matches.Count -gt 1) { throw 'Ambiguous baseline tag' }
+            if ($matches.Count -eq 1) { $release = $matches[0]; break }
+            if ($items.Count -lt 100) { break }
+          }
+          if ($null -eq $release -or $release.draft -ne $true) { throw 'Expected a private draft 0.15.175 source' }
+          $assets = @($release.assets | Where-Object { $_.name -eq $env:BASELINE_ASSET })
+          if ($assets.Count -ne 1) { throw 'Missing or ambiguous baseline source ZIP' }
+          $asset = $assets[0]
+          $zip = Join-Path $src $env:BASELINE_ASSET
+          & curl --silent --show-error --fail --location --retry 3 `
+            --header "Authorization: Bearer $env:GH_TOKEN" `
+            --header 'Accept: application/octet-stream' `
+            --header 'X-GitHub-Api-Version: 2022-11-28' --output $zip `
+            "https://api.github.com/repos/$env:REPO/releases/assets/$($asset.id)"
+          if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $zip)) { throw 'Cannot download baseline ZIP' }
+          if ((Get-Item -LiteralPath $zip).Length -ne [long]$asset.size) { throw 'Baseline ZIP length mismatch' }
+          if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $env:BASELINE_SHA256) { throw 'Baseline SHA256 mismatch' }
+          $extract = Join-Path $env:RUNNER_TEMP 'higi-extracted'
+          Expand-Archive -LiteralPath $zip -DestinationPath $extract -Force
+          $gradleFiles = @(Get-ChildItem -Path $extract -Filter build.gradle.kts -Recurse -File | Where-Object { $_.Directory.Name -eq 'app' })
+          if ($gradleFiles.Count -ne 1) { throw 'Expected exactly one app/build.gradle.kts' }
+          $root = $gradleFiles[0].Directory.Parent.FullName
+          Add-Content -Path $env:GITHUB_ENV -Value "HIGI_ROOT=$root"
+
+      - name: Reconstruct exact v218 and apply v219 candidate patch
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $base = Join-Path $env:GITHUB_WORKSPACE 'cloud-patches/v0.15.218-from-v0.15.175.patch.xz.b64'
+          $candidate = Join-Path $env:GITHUB_WORKSPACE 'Higi_v0.15.219_candidate_patch.txt'
+          $p218 = Join-Path $env:RUNNER_TEMP 'v218.patch'
+          $p219 = Join-Path $env:RUNNER_TEMP 'v219.patch'
+          foreach ($pair in @(@($base,$p218,$env:V218_SHA256),@($candidate,$p219,$env:V219_SHA256))) {
+            & python -c 'import base64,hashlib,lzma,pathlib,sys; raw=lzma.decompress(base64.b64decode("".join(pathlib.Path(sys.argv[1]).read_text().split()),validate=True)); assert hashlib.sha256(raw).hexdigest()==sys.argv[3]; pathlib.Path(sys.argv[2]).write_bytes(raw)' $pair[0] $pair[1] $pair[2]
+            if ($LASTEXITCODE -ne 0) { throw 'Source patch SHA validation failed' }
+            & git -C "$env:HIGI_ROOT" apply --check $pair[1]
+            if ($LASTEXITCODE -ne 0) { throw 'Source patch check failed' }
+            & git -C "$env:HIGI_ROOT" apply $pair[1]
+            if ($LASTEXITCODE -ne 0) { throw 'Source patch application failed' }
+          }
+          Set-Location -LiteralPath $env:HIGI_ROOT
+          & python tools/sync-release-version.py --check
+          if ($LASTEXITCODE -ne 0) { throw 'Version metadata inconsistent' }
+
+      - name: Apply scoped admin changes and verify source invariants
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & python (Join-Path $env:GITHUB_WORKSPACE 'higi-v220-admin-tools.py') "$env:HIGI_ROOT"
+          if ($LASTEXITCODE -ne 0) { throw 'Admin tools source patch failed' }
+
+      - name: Apply image-only canonical source changes
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & python (Join-Path $env:GITHUB_WORKSPACE 'cloud-tools/higi-v221-apply.py') "$env:HIGI_ROOT"
+          if ($LASTEXITCODE -ne 0) { throw 'v221 source overlay failed' }
+
+      - name: Bump only release metadata from verified v221 source
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Set-Location -LiteralPath $env:HIGI_ROOT
+          & python -c 'from pathlib import Path; import re; p=Path("app/build.gradle.kts"); s=p.read_text(encoding="utf-8"); s,n=re.subn(r"(?m)^([ \t]*versionCode[ \t]*=[ \t]*)371[ \t]*$",r"\g<1>372",s); assert n==1; s,n=re.subn(r"(?m)^([ \t]*versionName[ \t]*=[ \t]*)"+chr(34)+r"0\.15\.221"+chr(34)+r"[ \t]*$",r"\g<1>"+chr(34)+"0.15.222"+chr(34),s); assert n==1; p.write_text(s,encoding="utf-8",newline="\n")'
+          if ($LASTEXITCODE -ne 0) { throw 'Version bump failed' }
+          & python tools/sync-release-version.py --write
+          if ($LASTEXITCODE -ne 0) { throw 'Metadata sync failed' }
+          & python tools/sync-release-version.py --check
+          if ($LASTEXITCODE -ne 0) { throw 'Metadata check failed' }
+
+      - name: Apply sealed v223 Dekel overlay and verify metadata
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $bundle = Join-Path $env:RUNNER_TEMP 'higi-v223-overlay'
+          New-Item -ItemType Directory -Force -Path $bundle | Out-Null
+          $encoded = Join-Path $env:GITHUB_WORKSPACE 'Higi_v0.15.223_overlay.txt'
+          & python -c 'import base64,hashlib,io,pathlib,sys,zipfile; raw=base64.b64decode("".join(pathlib.Path(sys.argv[1]).read_text().split()),validate=True); assert hashlib.sha256(raw).hexdigest()=="f3ceecdbf93f3a6b80824e1b18390e6b15e3138a441273866b8044de35b35afa"; z=zipfile.ZipFile(io.BytesIO(raw)); assert set(z.namelist())=={"overlay.py","DekelColumnSegmentationV223.kt","DekelProductionColumnsV223.kt","DekelColumnSegmentationV223Test.kt","runForSource.txt"}; z.extractall(sys.argv[2])' $encoded $bundle
+          if ($LASTEXITCODE -ne 0) { throw 'Sealed overlay integrity validation failed' }
+          & python (Join-Path $bundle 'overlay.py') "$env:HIGI_ROOT"
+          if ($LASTEXITCODE -ne 0) { throw 'Scoped Dekel overlay failed' }
+          Set-Location -LiteralPath $env:HIGI_ROOT
+          & python tools/sync-release-version.py --write
+          if ($LASTEXITCODE -ne 0) { throw 'Metadata sync failed' }
+          & python tools/sync-release-version.py --check
+          if ($LASTEXITCODE -ne 0) { throw 'Metadata check failed' }
+
+      - name: Apply sealed v224 display-only overlay
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $bundle = Join-Path $env:RUNNER_TEMP 'higi-v224-overlay'
+          New-Item -ItemType Directory -Force -Path $bundle | Out-Null
+          $encoded = Join-Path $env:GITHUB_WORKSPACE 'Higi_v0.15.224_display_overlay.txt'
+          & python -c 'import base64,hashlib,io,pathlib,sys,zipfile; raw=base64.b64decode("".join(pathlib.Path(sys.argv[1]).read_text().split()),validate=True); assert hashlib.sha256(raw).hexdigest()=="6438bc4b2ebe0bd45e1d88bb6e968bd63c3fb54f9f389d68971e3f8d150facb6"; z=zipfile.ZipFile(io.BytesIO(raw)); assert set(z.namelist())=={"overlay224.py","DekelPhysicalSegmentsV224Test.kt","DekelDisplayAndroidV224Test.kt"}; assert z.testzip() is None; z.extractall(sys.argv[2])' $encoded $bundle
+          if ($LASTEXITCODE -ne 0) { throw 'v224 overlay digest or contents mismatch' }
+          & python (Join-Path $bundle 'overlay224.py') "$env:HIGI_ROOT"
+          if ($LASTEXITCODE -ne 0) { throw 'Display-only overlay failed' }
+          Set-Location -LiteralPath $env:HIGI_ROOT
+          & python tools/sync-release-version.py --write
+          if ($LASTEXITCODE -ne 0) { throw 'Metadata sync failed' }
+          & python tools/sync-release-version.py --check
+          if ($LASTEXITCODE -ne 0) { throw 'Metadata check failed' }
+
+      - name: Apply exact Laisha DRY review adapter
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & python (Join-Path $env:GITHUB_WORKSPACE 'cloud-tools/higi-v225-laisha-review.py') "$env:HIGI_ROOT"
+          if ($LASTEXITCODE -ne 0) { throw 'v225 Laisha integration failed' }
+          Set-Location -LiteralPath $env:HIGI_ROOT
+          & python tools/sync-release-version.py --write
+          if ($LASTEXITCODE -ne 0) { throw 'Metadata sync failed' }
+          & python tools/sync-release-version.py --check
+          if ($LASTEXITCODE -ne 0) { throw 'Metadata check failed' }
+
+      - name: Integrate normal Laisha path and fallback tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & python (Join-Path $env:GITHUB_WORKSPACE 'cloud-tools/higi-v226-laisha-production.py') "$env:HIGI_ROOT"
+          if ($LASTEXITCODE -ne 0) { throw 'v226 Laisha integration failed' }
+          & python (Join-Path $env:GITHUB_WORKSPACE 'cloud-tools/higi-v227-laisha-display.py') "$env:HIGI_ROOT"
+          if ($LASTEXITCODE -ne 0) { throw 'v227 display integration failed' }
+          Set-Location -LiteralPath $env:HIGI_ROOT
+          & python tools/sync-release-version.py --write
+          if ($LASTEXITCODE -ne 0) { throw 'Metadata sync failed' }
+          & python tools/sync-release-version.py --check
+          if ($LASTEXITCODE -ne 0) { throw 'Metadata check failed' }
+
+      - name: Apply exact opt-in personal sync overlay
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & python (Join-Path $env:GITHUB_WORKSPACE 'cloud-tools/personal-progress/configure_google.py') --self-test
+          if ($LASTEXITCODE -ne 0) { throw 'OAuth configuration tests failed' }
+          & python (Join-Path $env:GITHUB_WORKSPACE 'cloud-tools/personal-progress/apply.py') "$env:HIGI_ROOT"
+          if ($LASTEXITCODE -ne 0) { throw 'Personal progress source integration failed' }
+      - name: Verify original OCR sources and inspect integration-test interfaces
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - "$HIGI_ROOT" <<'PY'
+          import hashlib, re, sys
+          from pathlib import Path
+          root=Path(sys.argv[1])
+          source=root/'app/src/main/java/com/example/hebrewcrossword'
+          pins={
+              'LocalHebrewOcrV031.kt':'c98eb69cc1f087e3d724ecc185a7f556fa4f73c4a39a90fe2ac0c491d5e4de8e',
+              'LocalOcrCropPass.kt':'c2bbfa0e92192b1687322bfc274d8689e0d45148faff79bd3061fceb3f9e1f50',
+              'DekelProductionColumnsV223.kt':'9cc6c915d9475b301c04ff2f4def8ca551b0eb8e3cd5e545f085270083118d37',
+              'DekelColumnSegmentationV223.kt':'6851e3eb09604516c71ef8cfe56c77e721ae20c9d2b01ce9b3024bcb7f5b1a12',
+              'GridDetector.kt':'f9a281754d487d2c2c82ce8a789838c9bdaaf136605d45a7f4d652740060de6d'
+          }
+          for name, expected in pins.items():
+              path=source/name
+              data=path.read_bytes().replace(b'\r\n',b'\n')
+              actual=hashlib.sha256(data).hexdigest()
+              assert actual==expected, f'OCR source differs: {name} {actual}'
+              print('ORIGINAL_OCR_SHA_OK',name,actual)
+          models=list((root/'app/src/main').rglob('heb.traineddata'))
+          assert len(models)==1
+          assert hashlib.sha256(models[0].read_bytes()).hexdigest()=='11f9e43ab227f786352a50f75c94c2e9906f1baba86d93276da19da7ce0904db'
+          print('ORIGINAL_HEBREW_MODEL_SHA_OK')
+          # Only print declaration interfaces needed by a separate real-page test.
+          for p in source.rglob('*.kt'):
+              if p.stem not in ('GridDetector','CrosswordModel','LocalOcrCropPass') and not re.search(r'\b(class|object)\s+DekelReviewEvidence\b',p.read_text(encoding='utf-8')): continue
+              s=p.read_text(encoding='utf-8')
+              if p.stem=='LocalOcrCropPass':
+                  s=s[s.find('fun runForSource('):]
+                  s=s[:s.find('{\n')]
+              for line in s.splitlines():
+                  if re.match(r'^\s*(?:(?:internal|public|data|private|override|suspend|companion)\s+)*(?:fun\s+|class\s+|object\s+|val\s+(?:grid\w+|seriesId|issueKey)\s*[:=])',line):
+                      # Do not include function bodies, default literal values or private statements.
+                      declaration=line.split('{',1)[0].strip()
+                      if re.search(r'(?i)token|secret|password|https?://|api.?key',declaration): continue
+                      if not declaration.startswith('private') and len(declaration)<240: print('OCR_INTERFACE',p.name,declaration)
+          test=root/'app/src/androidTest/java/com/example/hebrewcrossword/DekelReviewIntegrationWipTest.kt'
+          assert test.is_file()
+          s=test.read_text(encoding='utf-8')
+          print('EXISTING_TEST_SHA',hashlib.sha256(test.read_bytes()).hexdigest())
+          print('EXISTING_TEST_METHODS',','.join(re.findall(r'@Test\s+(?:public\s+)?fun\s+(\w+)',s)))
+          PY
+      - name: Apply only the canonical publication retry candidate to pinned source
+        shell: bash
+        run: |
+          set -euo pipefail
+          python "$GITHUB_WORKSPACE/cloud-tools/canonical-crop-qa/apply-canonical-crop-retry.py" "$HIGI_ROOT"
+      - name: Apply compact review UI and unified scale to exact tested source
+        shell: bash
+        run: |
+          set -euo pipefail
+          python "$GITHUB_WORKSPACE/cloud-tools/crop-review-229/apply-ui.py" "$HIGI_ROOT"
+          python "$GITHUB_WORKSPACE/cloud-tools/crop-review-230/apply-bulk-approval.py" "$HIGI_ROOT"
+          python "$GITHUB_WORKSPACE/cloud-tools/clue-editor-zoom-230/apply-editor-zoom.py" "$HIGI_ROOT"
+          python "$GITHUB_WORKSPACE/cloud-tools/personal-progress/version-228.py" "$HIGI_ROOT"
+          python - "$HIGI_ROOT" <<'PY'
+          from pathlib import Path
+          import re,sys
+          p=Path(sys.argv[1])/'app/build.gradle.kts'
+          s=p.read_text(encoding='utf-8')
+          s,n=re.subn(r'(?m)^([ \t]*versionCode[ \t]*=[ \t]*)378[ \t]*$',r'\g<1>380',s);assert n==1
+          s,n=re.subn(r'(?m)^([ \t]*versionName[ \t]*=[ \t]*)"0\.15\.228"[ \t]*$',r'\g<1>"0.15.230"',s);assert n==1
+          p.write_text(s,encoding='utf-8',newline='\n')
+          PY
+          cd "$HIGI_ROOT"
+          python tools/sync-release-version.py --write
+          python tools/sync-release-version.py --check
+          manifest="app/src/debug/AndroidManifest.xml"
+          if [ -f "$manifest" ]; then cp "$manifest" "$RUNNER_TEMP/original-debug-manifest.xml"; fi
+      - name: Recover textual annotations between enumeration and explicit next clue marker
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - "$HIGI_ROOT" <<'PY'
+          from pathlib import Path
+          import hashlib,sys,re
+          root=Path(sys.argv[1])
+          engine=root/'app/src/main/java/com/example/hebrewcrossword/pressreaderengine'
+          p=engine/'PressReaderClueAudit.kt'
+          data=p.read_bytes().replace(b'\r\n',b'\n')
+          assert hashlib.sha256(data).hexdigest()=='cd7059f4ed79749681b2557355824ccdc09c6b67c8eb5e16f10f729514b92097'
+          s=data.decode()
+          def once(a,b):
+              global s
+              assert s.count(a)==1,a
+              s=s.replace(a,b,1)
+          # Strictly textual Hebrew annotations only. The old numeric grammar and
+          # all increasing-number, duplicate, length and geometry checks remain.
+          a=r'(\(\s*[0-9]{1,2}(?:\s*,\s*[0-9]{1,2})*\s*\))\s+(?:([1-9][0-9]{0,2})\s*\.|\.\s*([1-9][0-9]{0,2}))\s+'
+          b=r'''(\(\s*[0-9]{1,2}(?:\s*,\s*[0-9]{1,2})*\s*\))((?:\s*\(\s*[\u05d0-\u05ea][\u05d0-\u05ea"'״׳ -]{0,31}\s*\)){0,3})\s+(?:([1-9][0-9]{0,2})\s*\.|\.\s*([1-9][0-9]{0,2}))\s+'''
+          once(a,b)
+          once('val number = (boundary.groupValues[2].ifEmpty { boundary.groupValues[3] }).toInt()','val number = (boundary.groupValues[3].ifEmpty { boundary.groupValues[4] }).toInt()')
+          once('val front = remaining.substring(0, boundary.range.first).trim()','''val front = remaining.substring(0, boundary.range.first).trim()
+                          val annotation = boundary.groupValues[2].trim()''')
+          once('currentNumber, "$front (','currentNumber, "${if (annotation.isEmpty()) front else "$front $annotation"} (')
+          # Annotation stays in clue text; the original numeric enumeration
+          # remains the final normalized tuple, as required by existing callers.
+          p.write_text(s,encoding='utf-8',newline='\n')
+          print('QA_PRESSREADER_AUDIT_SHA',hashlib.sha256(p.read_bytes()).hexdigest())
+          # No production article text, URLs, tokens or canonical data in fixtures.
+          t=root/'app/src/test/java/com/example/hebrewcrossword/pressreaderengine/PressReaderAnnotatedBoundaryV231Test.kt'
+          t.parent.mkdir(parents=True,exist_ok=True)
+          assert not t.exists()
+          t.write_text(r'''
+          package com.example.hebrewcrossword.pressreaderengine
+
+          import org.junit.Assert.*
+          import org.junit.Test
+
+          class PressReaderAnnotatedBoundaryV231Test {
+              private fun item(n:Int, body:String, vararg parts:Int)=
+                  PressReaderClueText.Item(n,"$body (${parts.joinToString(",")})",parts.toList())
+
+              @Test fun annotatedBoundaryRecoversBothEmbeddedClues(){
+                  val original=listOf(item(15,"מילים לבדיקה (4)(ח\"כ) .18 טקסט לדוגמה (5) .19 מילים אחרות",5),
+                      item(20,"טקסט אחר",3,3,5))
+                  val audit=PressReaderClueAudit.inspect(original)
+                  assertEquals(listOf(15,18,19,20),audit.experimentalNumbers)
+                  assertEquals(listOf(4,5,5,11),audit.experimental.map{it.total})
+                  assertEquals("מילים לבדיקה (ח\"כ) (4)",audit.experimental.first().text)
+                  assertEquals(listOf(18,19),audit.proposedSplits.map{it.recoveredNumber})
+                  assertEquals(original,audit.original)
+                  assertTrue(audit.unresolvedParents.isEmpty())
+              }
+
+              @Test fun plainBoundaryRemainsUnchanged(){
+                  val original=listOf(item(9,"טקסט ראשון (4) .10 טקסט שני",6),item(12,"טקסט אחר",3))
+                  val a=PressReaderClueAudit.inspect(original)
+                  assertEquals(listOf(9,10,12),a.experimentalNumbers)
+                  assertEquals(listOf(4,6,3),a.experimental.map{it.total})
+                  assertEquals("טקסט ראשון (4)",a.experimental[0].text)
+              }
+
+              @Test fun multiwordEnumerationOrderAndAnnotationPreserved(){
+                  val a=PressReaderClueAudit.inspect(listOf(
+                      item(5,"מילים לדוגמה (4,3)(כ״ח) (דו״ש) 7. טקסט אחר",5),item(9,"סוף",3)))
+                  assertEquals(listOf(5,7,9),a.experimentalNumbers)
+                  assertEquals(listOf(3,4),a.experimental[0].printedParts)
+                  assertEquals("מילים לדוגמה (כ״ח) (דו״ש) (3,4)",a.experimental[0].text)
+              }
+
+              @Test fun duplicateAndOutOfOrderNumbersNeverPartlyAccepted(){
+                  val original=listOf(item(15,"מילים לבדיקה (4)(ח\"כ) .18 טקסט לדוגמה (5) .20 טקסט אחר",5),
+                      item(20,"מילים אחרות",3))
+                  val a=PressReaderClueAudit.inspect(original)
+                  assertEquals(original,a.experimental)
+                  assertEquals(listOf(15),a.unresolvedParents)
+                  assertTrue(a.proposedSplits.isEmpty())
+              }
+
+              @Test fun notesInsideOrdinaryClueAndNumericReferencesAreNotBoundaries(){
+                  val original=listOf(item(15,"מילים (ח\"כ) וגם 18 מאונך (4)(כ\"ח)",5),item(19,"מילים אחרות",5))
+                  val a=PressReaderClueAudit.inspect(original)
+                  assertEquals(original,a.experimental)
+                  assertTrue(a.proposedSplits.isEmpty())
+              }
+
+              @Test fun fullStructuredAcrossAndDownMatchIndependentGridLengths(){
+                  val across=".1 טקסט ראשון \u202a.7 (4 ,2 ,2 ,3)\u202c מילים לדוגמה \u202a.8 (5)\u202c טקסט נוסף \u202a.9 (5)\u202c מילים לבדיקה (4) .10 טקסט אחר \u202a.12 (6)\u202c מילים נוספות \u202a.13 (3)\u202c טקסט קצר \u202a.15 (6)\u202c מילים לבדיקה (4)(ח\"כ) .18 טקסט לדוגמה (5) .19 מילים אחרות \u202a.20 (5)\u202c טקסט סופי \u202a(5 ,3 ,3)\u202c"
+                  val down=".1 טקסט ראשון \u202a.2 (7)\u202c מילים לדוגמה (5) .3 טקסט נוסף \u202a.4 (4)\u202c מילים לבדיקה \u202a.5 (6)\u202c טקסט אחר \u202a.6 (5)\u202c מילים נוספות (3) .10 טקסט קצר \u202a.11 (3)\u202c טקסט לדוגמה (7) .12 מילים אחרות \u202a.14 (6)\u202c טקסט שני \u202a.16 (5)\u202c טקסט שלישי \u202a.17 (5)\u202c מילים לסיום \u202a.18 (4)\u202c טקסט סופי (3)"
+                  val a=PressReaderClueAudit.inspect(PressReaderClueText.parse(across))
+                  val d=PressReaderClueAudit.inspect(PressReaderClueText.parse(down))
+                  assertEquals(mapOf(1 to 11,7 to 5,8 to 5,9 to 4,10 to 6,12 to 3,13 to 6,15 to 4,18 to 5,19 to 5,20 to 11),a.experimental.associate{it.number to it.total})
+                  assertEquals(mapOf(1 to 7,2 to 5,3 to 4,4 to 6,5 to 5,6 to 3,10 to 3,11 to 7,12 to 6,14 to 5,16 to 5,17 to 4,18 to 3),d.experimental.associate{it.number to it.total})
+                  assertEquals(listOf(3,2,2,4),a.experimental.first().printedParts)
+                  assertEquals(listOf(3,3,5),a.experimental.last().printedParts)
+                  assertTrue(a.unresolvedParents.isEmpty())
+                  assertTrue(d.unresolvedParents.isEmpty())
+              }
+          }
+          '''.lstrip(),encoding='utf-8')
+          v=root/'app/build.gradle.kts'
+          g=v.read_text(encoding='utf-8')
+          g,n=re.subn(r'(?m)^([ \t]*versionCode[ \t]*=[ \t]*)380[ \t]*$',r'\g<1>381',g);assert n==1
+          g,n=re.subn(r'(?m)^([ \t]*versionName[ \t]*=[ \t]*)"0\.15\.230"[ \t]*$',r'\g<1>"0.15.231"',g);assert n==1
+          v.write_text(g,encoding='utf-8',newline='\n')
+          PY
+          cd "$HIGI_ROOT"
+          python tools/sync-release-version.py --write
+          python tools/sync-release-version.py --check
+      - name: Add bounded PressReader read-only timeout retry and stage diagnostics
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - "$HIGI_ROOT" <<'PY'
+          from pathlib import Path
+          import hashlib,sys,re
+          root=Path(sys.argv[1])
+          base=root/'app/src/main/java/com/example/hebrewcrossword'
+          p=base/'IsraelHayomDirectSource.kt'
+          data=p.read_bytes().replace(b'\r\n',b'\n')
+          assert hashlib.sha256(data).hexdigest()=='6ab93f336c7c0d0b7270d72afdcc8ac2364706f21a4b0200059fac934e6f33b3'
+          s=data.decode()
+          def once(a,b):
+              global s
+              assert s.count(a)==1,a
+              s=s.replace(a,b,1)
+          once('fun loadCrossword(offer:Offer):StructuredCrossword = withToken(offer.date) { token ->', '''fun loadCrossword(offer:Offer):StructuredCrossword {
+                  val started=System.nanoTime()
+                  DebugLog.i("IH_DIRECT","READ_BEGIN date=${offer.date}")
+                  try {
+                      return PressReaderReadRetryV232.run(onRetry={
+                          DebugLog.w("IH_DIRECT","READ_RETRY date=${offer.date} kind=SocketTimeoutException attempt=2")
+                      }) { loadCrosswordOnce(offer) }
+                  } finally {
+                      DebugLog.i("IH_DIRECT","READ_END date=${offer.date} elapsedMs=${(System.nanoTime()-started)/1_000_000}")
+                  }
+              }
+
+              private fun loadCrosswordOnce(offer:Offer):StructuredCrossword = withToken(offer.date) { token ->''')
+          once('private fun request(url:String,token:String?,maxBytes:Int,stage:String,expected:Payload):ByteArray {', '''private fun request(url:String,token:String?,maxBytes:Int,stage:String,expected:Payload):ByteArray {
+                  val started=System.nanoTime()
+                  DebugLog.i("IH_DIRECT","FETCH_BEGIN stage=$stage")
+                  try {
+                      return requestOnce(url,token,maxBytes,stage,expected)
+                  } catch(e:java.io.IOException) {
+                      DebugLog.w("IH_DIRECT","FETCH_FAIL stage=$stage kind=${e.javaClass.simpleName} elapsedMs=${(System.nanoTime()-started)/1_000_000}")
+                      throw e
+                  }
+              }
+
+              private fun requestOnce(url:String,token:String?,maxBytes:Int,stage:String,expected:Payload):ByteArray {''')
+          p.write_text(s,encoding='utf-8',newline='\n')
+          helper=base/'PressReaderReadRetryV232.kt'
+          assert not helper.exists()
+          helper.write_text(r'''
+          package com.example.hebrewcrossword
+
+          import java.net.SocketTimeoutException
+
+          /** One fresh read-only import attempt after a transient socket timeout.
+           * No retry after validation errors, cancellation or a second timeout.
+           * The caller must wrap only the source load, never local or cloud writes.
+           */
+          internal object PressReaderReadRetryV232 {
+              fun <T> run(onRetry:()->Unit={}, load:()->T):T {
+                  if(Thread.currentThread().isInterrupted) throw InterruptedException("pressreader-read-interrupted")
+                  return try { load() }
+                  catch(e:SocketTimeoutException) {
+                      if(Thread.currentThread().isInterrupted) throw e
+                      onRetry()
+                      if(Thread.currentThread().isInterrupted) throw InterruptedException("pressreader-read-interrupted")
+                      load()
+                  }
+              }
+          }
+          '''.lstrip(),encoding='utf-8')
+          t=root/'app/src/test/java/com/example/hebrewcrossword/PressReaderReadRetryV232Test.kt'
+          assert not t.exists()
+          t.write_text(r'''
+          package com.example.hebrewcrossword
+
+          import java.net.SocketTimeoutException
+          import java.io.IOException
+          import org.junit.Assert.*
+          import org.junit.Test
+
+          class PressReaderReadRetryV232Test {
+              @Test fun successfulReadRunsOnce(){
+                  var calls=0
+                  assertEquals("ok",PressReaderReadRetryV232.run(onRetry={fail("unexpected retry")}){calls++;"ok"})
+                  assertEquals(1,calls)
+              }
+              @Test fun firstTimeoutRecovers(){
+                  var calls=0
+                  var retries=0
+                  val value=PressReaderReadRetryV232.run(onRetry={retries++}){
+                      if(++calls==1)throw SocketTimeoutException("timeout")
+                      "ok"
+                  }
+                  assertEquals("ok",value)
+                  assertEquals(2,calls)
+                  assertEquals(1,retries)
+              }
+              @Test fun secondTimeoutPropagates(){
+                  var calls=0
+                  try {
+                      PressReaderReadRetryV232.run{calls++;throw SocketTimeoutException("timeout")}
+                      fail("expected timeout")
+                  }catch(e:SocketTimeoutException){assertEquals(2,calls)}
+              }
+              @Test fun validationErrorIsNotRetried(){
+                  var calls=0
+                  try {
+                      PressReaderReadRetryV232.run{calls++;error("pressreader-grid-unverified")}
+                      fail("expected validation failure")
+                  }catch(e:IllegalStateException){assertEquals(1,calls)}
+              }
+              @Test fun unrelatedIoErrorIsNotRetried(){
+                  var calls=0
+                  try {
+                      PressReaderReadRetryV232.run{calls++;throw IOException("unexpected")}
+                      fail("expected IOException")
+                  }catch(e:IOException){assertEquals(1,calls)}
+              }
+              @Test fun interruptionPreventsRetry(){
+                  var calls=0
+                  try {
+                      PressReaderReadRetryV232.run{
+                          calls++
+                          Thread.currentThread().interrupt()
+                          throw SocketTimeoutException("timeout")
+                      }
+                      fail("expected timeout")
+                  }catch(e:SocketTimeoutException){assertEquals(1,calls)}
+                  finally{Thread.interrupted()}
+              }
+              @Test fun interruptedBeforeStartDoesNotLoad(){
+                  var calls=0
+                  try {
+                      Thread.currentThread().interrupt()
+                      PressReaderReadRetryV232.run{calls++}
+                      fail("expected interruption")
+                  }catch(e:InterruptedException){assertEquals(0,calls)}
+                  finally{Thread.interrupted()}
+              }
+          }
+          '''.lstrip(),encoding='utf-8')
+          v=root/'app/build.gradle.kts'
+          g=v.read_text(encoding='utf-8')
+          g,n=re.subn(r'(?m)^([ \t]*versionCode[ \t]*=[ \t]*)381[ \t]*$',r'\g<1>382',g);assert n==1
+          g,n=re.subn(r'(?m)^([ \t]*versionName[ \t]*=[ \t]*)"0\.15\.231"[ \t]*$',r'\g<1>"0.15.232"',g);assert n==1
+          v.write_text(g,encoding='utf-8',newline='\n')
+          print('QA_PRESSREADER_RETRY_PATCHED')
+          PY
+          cd "$HIGI_ROOT"
+          python tools/sync-release-version.py --write
+          python tools/sync-release-version.py --check
+      - name: Add explicit administrator PressReader diagnostic without mutation
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - "$HIGI_ROOT" <<'PY'
+          from pathlib import Path
+          import hashlib,sys,re
+          root=Path(sys.argv[1])
+          base=root/'app/src/main/java/com/example/hebrewcrossword'
+          p=base/'RecentCrosswordsActivity.kt'
+          data=p.read_bytes().replace(b'\r\n',b'\n')
+          assert hashlib.sha256(data).hexdigest()=='cf98d04fa7e85a3fd3c857a73981e46e520cc876b1133148ae3f42984aaea9b7'
+          s=data.decode()
+          def once(a,b):
+              global s
+              assert s.count(a)==1,a
+              s=s.replace(a,b,1)
+          once('            AdminPuzzleMenu.actions.filter{it.id!=10}.forEachIndexed{index,action->menu.add(0,action.id,index,action.title)}\n            setOnMenuItemClickListener{m->runAdminMenuAction(m.itemId,raw,effective);true}', '''            val pressReaderDate=PressReaderDiagnosticV233.date(CrosswordCatalog.issueKey(raw))
+                      if(pressReaderDate!=null)menu.add(0,110,0,"בדיקת PressReader (ללא שינוי)")
+                      AdminPuzzleMenu.actions.filter{it.id!=10}.forEachIndexed{index,action->
+                          menu.add(0,action.id,index+(if(pressReaderDate!=null)1 else 0),action.title)
+                      }
+                      setOnMenuItemClickListener{m->
+                          if(m.itemId==110)runPressReaderDiagnosticV233(raw)
+                          else runAdminMenuAction(m.itemId,raw,effective)
+                          true
+                      }''')
+          once('    private fun runAdminMenuAction(', r'''
+              /** Read the production digital source, even if the puzzle already exists.
+               * Deliberately bypass both the image/AI fallback and StructuredSourceImport.
+               * No local, original-clue, geometry, solution or canonical writes.
+               */
+              private fun runPressReaderDiagnosticV233(raw:WeeklyCrosswordsFetcher.Item){
+                  if(!moderationState.admin||!adminMode||structuredBusy||israelArchiveBusy||
+                      batchRunning||selectedImportKey!=null||adminAiTestRunning||canonicalPublishRunning)return
+                  val date=PressReaderDiagnosticV233.date(CrosswordCatalog.issueKey(raw))?:return
+                  val issue="ISRAEL_HAYOM_BIRMAN:$date"
+                  val digitalKey="ISRAEL_HAYOM:$date:SHAY_BIRMAN"
+                  fun clueSnapshot(cw:Crossword)=cw.clues.map{"${it.direction.name}:${it.number}" to it.text}
+                  val matches=libraryListing.entries.mapNotNull{it.puzzle}.filter{saved->
+                      val bound=canonicalIndex.issueKeyFor(saved).orEmpty()
+                      bound==digitalKey || bound==issue ||
+                          CrosswordCatalog.issueKeyFromSourceKey(bound)==issue ||
+                          CrosswordCatalog.issueKeyFromTitle(saved.title)==issue
+                  }.distinctBy{it.id}
+                  val saved=matches.singleOrNull()
+                  val savedSignature=saved?.let{AnswerChecking.signature(it.crossword)}
+                  val savedClues=saved?.let{clueSnapshot(it.crossword)}
+                  structuredBusy=true
+                  progress.visibility=View.VISIBLE
+                  message.text="בודק את מקור PressReader ללא שינוי בתשבץ…"
+                  list.invalidateViews()
+                  structuredExecutor.execute{
+                      val started=System.nanoTime()
+                      DebugLog.i("IH_DIAGNOSTIC","BEGIN date=$date localMatches=${matches.size} mutation=none")
+                      val result=runCatching{
+                          val offer=IsraelHayomDirectSource.discover(date)
+                          val source=IsraelHayomDirectSource.loadCrossword(offer)
+                          require(source.key==digitalKey){"pressreader-diagnostic-wrong-issue"}
+                          val cw=source.crossword
+                          val expected=Direction.values().flatMap{d->cw.startNumbers(d).map{"${d.name}:$it"}}.toSet()
+                          val summary=PressReaderDiagnosticV233.inspect(
+                              source.decodeValidation=="VERIFIED" && source.conditionalCell==null &&
+                                  StructuredCrosswordValidator.isComplete(cw),
+                              expected,clueSnapshot(cw),savedClues,
+                              savedSignature?.let{it==AnswerChecking.signature(cw)})
+                          val h=cw.clues.count{it.direction==Direction.HORIZONTAL}
+                          val v=cw.clues.count{it.direction==Direction.VERTICAL}
+                          DebugLog.i("IH_DIAGNOSTIC","RESULT date=$date status=${summary.status} "+
+                              "grid=${cw.rows}x${cw.cols} across=$h down=$v localMatches=${matches.size} "+
+                              "sameGrid=${summary.sameGrid} differences=${summary.differentKeys.joinToString(",")} "+
+                              "localMissing=${summary.localMissing.size} localExtra=${summary.localExtra.size} "+
+                              "elapsedMs=${(System.nanoTime()-started)/1_000_000} firebaseWrites=0 aiCalls=0 mutation=none")
+                          val comparison=when{
+                              matches.size>1 -> "נמצאו כמה עותקים מקומיים; לא בוצעה השוואה."
+                              saved==null -> "אין עותק מקומי תואם להשוואה."
+                              summary.sameGrid!=true -> "הרשת המקומית שונה מהרשת הדיגיטלית."
+                              else -> "הרשת המקומית תואמת במלואה.\nהבדלי נוסח: ${summary.differentKeys.size}"+
+                                  "\nהגדרות מקומיות חסרות: ${summary.localMissing.size}; עודפות: ${summary.localExtra.size}"+
+                                  if(summary.differentKeys.isNotEmpty())"\nמספרי הגדרות שונות: "+
+                                      summary.differentKeys.joinToString(", "){key->
+                                          val d=if(key.startsWith("HORIZONTAL:"))"מאוזן" else "מאונך"
+                                          "${key.substringAfter(':')} $d"
+                                      } else ""
+                          }
+                          "המקור אומת בהצלחה.\nרשת: ${cw.rows}×${cw.cols}\nמאוזן: $h; מאונך: $v\n\n"+
+                              comparison+"\n\nהבדלי נוסח אינם מעידים בהכרח על שגיאה. לא שונו התשבץ, הפתרונות, החיתוכים או הקנוני."
+                      }
+                      runOnUiThread{
+                          if(isDestroyed||isFinishing)return@runOnUiThread
+                          structuredBusy=false
+                          progress.visibility=View.INVISIBLE
+                          list.invalidateViews()
+                          result.onSuccess{detail->
+                              message.text="בדיקת PressReader הסתיימה"
+                              AlertDialog.Builder(this).setTitle("בדיקת PressReader")
+                                  .setMessage(detail).setPositiveButton("סגור",null).show()
+                          }.onFailure{ex->
+                              val detail=SourceDiagnosticsPolicy.safeDetail(ex.message.orEmpty())
+                              DebugLog.w("IH_DIAGNOSTIC","RESULT date=$date status=FAIL kind=${ex.javaClass.simpleName} "+
+                                  "reason=$detail elapsedMs=${(System.nanoTime()-started)/1_000_000} firebaseWrites=0 aiCalls=0 mutation=none")
+                              message.text="בדיקת PressReader נכשלה; התשבץ נשאר ללא שינוי"
+                              AlertDialog.Builder(this).setTitle("בדיקת PressReader נכשלה")
+                                  .setMessage("לא ניתן לאמת את המקור הדיגיטלי.\n$detail\nלא הופעל AI ולא שונו נתונים.")
+                                  .setPositiveButton("סגור",null).show()
+                          }
+                      }
+                  }
+              }
+
+              private fun runAdminMenuAction('''.replace('\n          ','\n'))
+          p.write_text(s,encoding='utf-8',newline='\n')
+          helper=base/'PressReaderDiagnosticV233.kt'
+          assert not helper.exists()
+          helper.write_text(r'''
+          package com.example.hebrewcrossword
+
+          /** Pure fail-closed comparison; all input snapshots are read-only. */
+          internal object PressReaderDiagnosticV233 {
+              fun date(issue:String?):String? =
+                  Regex("ISRAEL_HAYOM_BIRMAN:([0-9]{8})").matchEntire(issue.orEmpty())?.groupValues?.get(1)
+
+              data class Summary(val status:String,val sameGrid:Boolean?,
+                  val differentKeys:List<String>,val localMissing:Set<String>,val localExtra:Set<String>)
+
+              fun inspect(sourceVerified:Boolean,expected:Set<String>,source:List<Pair<String,String>>,
+                          saved:List<Pair<String,String>>?,sameGrid:Boolean?):Summary {
+                  require(sourceVerified){"pressreader-diagnostic-source-not-verified"}
+                  val fresh=source.toMap()
+                  require(expected.isNotEmpty() && source.size==fresh.size && fresh.keys==expected &&
+                      fresh.values.all{it.isNotBlank()}){"pressreader-diagnostic-source-coverage"}
+                  if(saved==null)return Summary("SOURCE_ONLY",null,emptyList(),emptySet(),emptySet())
+                  if(sameGrid!=true)return Summary("GRID_DIFFERENT",false,emptyList(),emptySet(),emptySet())
+                  val old=saved.toMap()
+                  require(old.size==saved.size){"pressreader-diagnostic-local-duplicate"}
+                  val missing=expected-old.keys
+                  val extra=old.keys-expected
+                  val changed=expected.intersect(old.keys).filter{fresh[it]!=old[it]}.sortedWith(
+                      compareBy<String>{it.substringBefore(':')}.thenBy{it.substringAfter(':').toIntOrNull()?:0})
+                  val status=when{
+                      missing.isNotEmpty()||extra.isNotEmpty()->"LOCAL_COVERAGE_DIFFERENT"
+                      changed.isNotEmpty()->"TEXT_DIFFERENT"
+                      else->"MATCH"
+                  }
+                  return Summary(status,true,changed,missing,extra)
+              }
+          }
+          '''.lstrip(),encoding='utf-8')
+          t=root/'app/src/test/java/com/example/hebrewcrossword/PressReaderDiagnosticV233Test.kt'
+          assert not t.exists()
+          t.write_text(r'''
+          package com.example.hebrewcrossword
+
+          import org.junit.Assert.*
+          import org.junit.Test
+
+          class PressReaderDiagnosticV233Test {
+              private val clues=listOf("HORIZONTAL:1" to "א","VERTICAL:1" to "ב")
+              private val expected=clues.map{it.first}.toSet()
+
+              @Test fun onlyBirmanIssueKeysAccepted(){
+                  assertEquals("20261204",PressReaderDiagnosticV233.date("ISRAEL_HAYOM_BIRMAN:20261204"))
+                  assertNull(PressReaderDiagnosticV233.date("MAARIV_ODED:20261204"))
+                  assertNull(PressReaderDiagnosticV233.date(null))
+                  assertNull(PressReaderDiagnosticV233.date("ISRAEL_HAYOM_BIRMAN:20261204:extra"))
+              }
+              @Test fun sourceOnly(){
+                  assertEquals("SOURCE_ONLY",PressReaderDiagnosticV233.inspect(true,expected,clues,null,null).status)
+              }
+              @Test fun exactMatch(){
+                  assertEquals("MATCH",PressReaderDiagnosticV233.inspect(true,expected,clues,clues,true).status)
+              }
+              @Test fun changedTextReportedNotMutated(){
+                  val local=listOf("HORIZONTAL:1" to "תיקון ידני","VERTICAL:1" to "ב")
+                  val before=local.toList()
+                  val r=PressReaderDiagnosticV233.inspect(true,expected,clues,local,true)
+                  assertEquals("TEXT_DIFFERENT",r.status)
+                  assertEquals(listOf("HORIZONTAL:1"),r.differentKeys)
+                  assertEquals(before,local)
+              }
+              @Test fun wrongGridDoesNotCompareClues(){
+                  val r=PressReaderDiagnosticV233.inspect(true,expected,clues,clues,false)
+                  assertEquals("GRID_DIFFERENT",r.status)
+                  assertTrue(r.differentKeys.isEmpty())
+              }
+              @Test fun reportsLocalMissingAndExtra(){
+                  val local=listOf("HORIZONTAL:1" to "א","VERTICAL:9" to "ג")
+                  val r=PressReaderDiagnosticV233.inspect(true,expected,clues,local,true)
+                  assertEquals("LOCAL_COVERAGE_DIFFERENT",r.status)
+                  assertEquals(setOf("VERTICAL:1"),r.localMissing)
+                  assertEquals(setOf("VERTICAL:9"),r.localExtra)
+              }
+              @Test fun rejectsUnverifiedSource(){
+                  try{PressReaderDiagnosticV233.inspect(false,expected,clues,clues,true);fail("expected failure")}
+                  catch(e:IllegalArgumentException){assertEquals("pressreader-diagnostic-source-not-verified",e.message)}
+              }
+              @Test fun rejectsDuplicateOrMissingSourceClues(){
+                  for(source in listOf(clues.take(1),clues+clues.first(),listOf("HORIZONTAL:1" to "","VERTICAL:1" to "ב"))){
+                      try{PressReaderDiagnosticV233.inspect(true,expected,source,clues,true);fail("expected failure")}
+                      catch(e:IllegalArgumentException){assertEquals("pressreader-diagnostic-source-coverage",e.message)}
+                  }
+              }
+          }
+          '''.lstrip(),encoding='utf-8')
+          v=root/'app/build.gradle.kts'
+          g=v.read_text(encoding='utf-8')
+          g,n=re.subn(r'(?m)^([ \t]*versionCode[ \t]*=[ \t]*)382[ \t]*$',r'\g<1>383',g);assert n==1
+          g,n=re.subn(r'(?m)^([ \t]*versionName[ \t]*=[ \t]*)"0\.15\.232"[ \t]*$',r'\g<1>"0.15.233"',g);assert n==1
+          v.write_text(g,encoding='utf-8',newline='\n')
+          print('QA_PRESSREADER_DIAGNOSTIC_PATCHED')
+          PY
+          cd "$HIGI_ROOT"
+          python tools/sync-release-version.py --write
+          python tools/sync-release-version.py --check
+      - name: Apply protected PressReader wording review
+        shell: bash
+        run: |
+          set -euo pipefail
+          python "$GITHUB_WORKSPACE/cloud-patches/v0.15.234-protected-review.py" "$HIGI_ROOT"
+          cd "$HIGI_ROOT"
+          python tools/sync-release-version.py --write
+          python tools/sync-release-version.py --check
+      - name: Apply verified PressReader cache and source discovery retry
+        shell: bash
+        run: |
+          set -euo pipefail
+          python "$GITHUB_WORKSPACE/cloud-patches/v0.15.235-source-reliability.py" "$HIGI_ROOT"
+          cd "$HIGI_ROOT"
+          python tools/sync-release-version.py --write
+          python tools/sync-release-version.py --check
+      - name: Remove Internet permission from disposable debug APK only
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - "$HIGI_ROOT" <<'PY'
+          import sys,xml.etree.ElementTree as ET
+          from pathlib import Path
+          android='http://schemas.android.com/apk/res/android'
+          tools='http://schemas.android.com/tools'
+          ET.register_namespace('android',android)
+          ET.register_namespace('tools',tools)
+          p=Path(sys.argv[1])/'app/src/debug/AndroidManifest.xml'
+          p.parent.mkdir(parents=True,exist_ok=True)
+          root=ET.parse(p).getroot() if p.exists() else ET.Element('manifest')
+          for child in list(root):
+              if child.tag in ('uses-permission','uses-permission-sdk-23') and child.get('{'+android+'}name')=='android.permission.INTERNET':
+                  root.remove(child)
+          for tag in ('uses-permission','uses-permission-sdk-23'):
+              ET.SubElement(root,tag,{'{'+android+'}name':'android.permission.INTERNET','{'+tools+'}node':'remove'})
+          ET.ElementTree(root).write(p,encoding='utf-8',xml_declaration=True)
+          print('QA_DEBUG_MANIFEST_NO_INTERNET')
+          PY
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+          cache-disabled: true
+      - name: Use Google-hosted Maven Central mirror in disposable source only
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - "$HIGI_ROOT" <<'PY'
+          from pathlib import Path
+          import re,sys
+          root=Path(sys.argv[1])
+          mirror="https://maven-central.storage-download.googleapis.com/maven2/"
+          paths=[root/"settings.gradle.kts", root/"build.gradle.kts",root/"app/build.gradle.kts",
+                 root/"settings.gradle",root/"build.gradle",root/"app/build.gradle"]
+          replacements=0
+          for p in paths:
+              if not p.is_file(): continue
+              s=p.read_text(encoding="utf-8")
+              declaration='maven { url = uri("'+mirror+'") }' if p.suffix==".kts" else 'maven { url = uri("'+mirror+'") }'
+              t,n=re.subn(r'\bmavenCentral\s*\(\s*\)',lambda _:declaration,s)
+              t,m=re.subn(r'https://(?:repo\.maven\.apache\.org|repo1\.maven\.org)/maven2/?',mirror,t)
+              if t!=s:
+                  p.write_text(t,encoding="utf-8",newline="\n")
+                  print("QA_MAVEN_CENTRAL_MIRROR",p.relative_to(root),n+m)
+              replacements+=n+m
+          assert replacements>0,"Expected Maven Central declaration not found; refusing blind build retry"
+          PY
+          curl --silent --show-error --fail --location --max-time 45 --output /dev/null \
+            'https://maven-central.storage-download.googleapis.com/maven2/org/jetbrains/kotlin/kotlin-reflect/2.0.20/kotlin-reflect-2.0.20.pom'
+          echo "QA_MAVEN_MIRROR_PREFLIGHT_OK"
+      - name: Prepare verified real-page fixtures in disposable source
+        shell: bash
+        run: |
+          set -euo pipefail
+          python "$GITHUB_WORKSPACE/cloud-tools/native-android-qa/prepare-fixtures.py" "$HIGI_ROOT"
+          bash -n "$GITHUB_WORKSPACE/cloud-tools/native-android-qa/run-real-pages.sh"
+      - name: Compile disposable debug app and existing instrumentation tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$HIGI_ROOT"
+          gradle --no-daemon --max-workers=2 -PhigiDryBuild=false assembleDebug assembleDebugAndroidTest
+          app="app/build/outputs/apk/debug/app-debug.apk"
+          test="app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk"
+          test -s "$app"; test -s "$test"
+          aapt="$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -name aapt -type f | sort -V | tail -1)"
+          test -x "$aapt"
+          "$aapt" dump permissions "$app" > "$RUNNER_TEMP/qa-permissions.txt"
+          if grep -F 'android.permission.INTERNET' "$RUNNER_TEMP/qa-permissions.txt"; then
+            echo 'Refusing to install a network-enabled QA app'; exit 1
+          fi
+          echo 'QA_APK_OFFLINE_PERMISSION_VERIFIED'
+      - name: Run canonical crop retry policy and existing backfill regression tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$HIGI_ROOT"
+          gradle --no-daemon --max-workers=2 -PhigiDryBuild=false testDebugUnitTest
+          python - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          root=Path('app/build/test-results/testDebugUnitTest')
+          suites=[ET.parse(p).getroot() for p in root.glob('TEST-*.xml')]
+          assert suites
+          for suite in suites:
+              n=int(suite.get('tests','0'));bad=sum(int(suite.get(x,'0')) for x in ('failures','errors','skipped'))
+              assert n>0 and bad==0
+              print('QA_CANONICAL_RETRY_UNIT_TESTS',suite.get('name'),n,'PASS')
+          assert any(s.get('name','').endswith('CanonicalCropPublicationRetryPolicyTest') and int(s.get('tests','0'))==8 for s in suites)
+          assert any(s.get('name','').endswith('AdminCropReviewScaleV229Test') and int(s.get('tests','0'))==5 for s in suites)
+          assert any(s.get('name','').endswith('AdminCropBulkApprovalV230Test') and int(s.get('tests','0'))==8 for s in suites)
+          assert any(s.get('name','').endswith('ClueEditorZoomPolicyV230Test') and int(s.get('tests','0'))==6 for s in suites)
+          assert any(s.get('name','').endswith('PressReaderAnnotatedBoundaryV231Test') and int(s.get('tests','0'))==6 for s in suites)
+          assert any(s.get('name','').endswith('PressReaderReadRetryV232Test') and int(s.get('tests','0'))==7 for s in suites)
+          assert any(s.get('name','').endswith('PressReaderDiagnosticV233Test') and int(s.get('tests','0'))==8 for s in suites)
+          assert any(s.get('name','').endswith('PressReaderReviewV234Test') and int(s.get('tests','0'))==10 for s in suites)
+          assert any(s.get('name','').endswith('PressReaderVerifiedCacheV235Test') and int(s.get('tests','0'))==12 for s in suites)
+          PY
+      - name: Enable KVM for isolated emulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -e /dev/kvm
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-higi-kvm.rules >/dev/null
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Run original Android OCR on both verified real pages
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          disable-linux-hw-accel: false
+          emulator-options: -no-snapshot -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -camera-front none
+          disable-animations: true
+          emulator-boot-timeout: 420
+          script: bash "$GITHUB_WORKSPACE/cloud-tools/native-android-qa/run-real-pages.sh"
+      - name: Restore network manifest and original installed-app signing key
+        shell: bash
+        env:
+          HIGI_KEYSTORE_B64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_B64 }}
+        run: |
+          set -euo pipefail
+          cd "$HIGI_ROOT"
+          manifest="app/src/debug/AndroidManifest.xml"
+          if [ -f "$RUNNER_TEMP/original-debug-manifest.xml" ]; then
+            cp "$RUNNER_TEMP/original-debug-manifest.xml" "$manifest"
+          else
+            rm -f "$manifest"
+          fi
+          umask 077
+          test -n "$HIGI_KEYSTORE_B64"
+          key="$RUNNER_TEMP/higi-original-signing.keystore"
+          printf '%s' "$HIGI_KEYSTORE_B64" | base64 -d > "$key"
+          test "$(stat -c %s "$key")" -ge 512
+          chmod 600 "$key"
+          # Validate the actual secret certificate before using it to sign anything.
+          keytool -exportcert -alias androiddebugkey -keystore "$key" -storepass android -file "$RUNNER_TEMP/higi-signing-cert.der"
+          printf '%s  %s\n' '3d3045b10214de7fdc3f08c254a3475d95fa2294cd8fcfa5afcb768f46735599' "$RUNNER_TEMP/higi-signing-cert.der" | sha256sum -c -
+          printf '%s  %s\n' 'c9f40fd08139e01093f871672b703ec6d37d403d' "$RUNNER_TEMP/higi-signing-cert.der" | sha1sum -c -
+          mkdir -p "$HOME/.android"
+          cp "$key" "$HOME/.android/debug.keystore"
+          echo "QA_ORIGINAL_KEYSTORE_CERTIFICATE_VERIFIED"
+      - name: Build signed regular-channel APK after all offline checks pass
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$HIGI_ROOT"
+          gradle --no-daemon --max-workers=2 -PhigiDryBuild=false clean assembleDebug
+          apk="app/build/outputs/apk/debug/app-debug.apk"
+          test -s "$apk"
+          config="app/build/generated/source/buildConfig/debug/com/example/hebrewcrossword/BuildConfig.java"
+          grep -Eq 'HIGI_DRY_BUILD\s*=\s*false' "$config"
+          sdk="$ANDROID_HOME"
+          aapt="$(find "$sdk/build-tools" -name aapt -type f | sort -V | tail -1)"
+          signer="$(find "$sdk/build-tools" -name apksigner -type f | sort -V | tail -1)"
+          # Gradle can select a different debug keystore on Linux. Explicitly sign
+          # the distribution APK with the independently verified original key.
+          "$signer" verify --print-certs "$apk" > "$RUNNER_TEMP/gradle-signature.txt"
+          grep -Ei 'certificate SHA-(1|256) digest:' "$RUNNER_TEMP/gradle-signature.txt" || true
+          signed="$RUNNER_TEMP/normal-signed.apk"
+          "$signer" sign --ks "$RUNNER_TEMP/higi-original-signing.keystore" \
+            --ks-key-alias androiddebugkey --ks-pass pass:android --key-pass pass:android \
+            --out "$signed" "$apk"
+          "$aapt" dump badging "$signed" > "$RUNNER_TEMP/normal-badging.txt"
+          grep -F "package: name='com.example.hebrewcrossword' versionCode='385' versionName='0.15.235'" "$RUNNER_TEMP/normal-badging.txt"
+          "$aapt" dump permissions "$signed" > "$RUNNER_TEMP/normal-permissions.txt"
+          grep -F 'android.permission.INTERNET' "$RUNNER_TEMP/normal-permissions.txt"
+          "$signer" verify --verbose --print-certs "$signed" > "$RUNNER_TEMP/normal-signature.txt" 2>&1
+          python - "$RUNNER_TEMP/normal-signature.txt" <<'PY'
+          import re,sys
+          from pathlib import Path
+          s=Path(sys.argv[1]).read_text()
+          for bits,want in [('256','3d3045b10214de7fdc3f08c254a3475d95fa2294cd8fcfa5afcb768f46735599'),('1','c9f40fd08139e01093f871672b703ec6d37d403d')]:
+              vals={m.replace(':','').lower() for m in re.findall(r'(?im)^.*?\bcertificate\s+SHA-?'+bits+r'\s+digest\s*:\s*([0-9a-f:]+)\s*$',s)}
+              print('QA_SIGNED_CERT_SHA'+bits,sorted(vals))
+              assert vals=={want},'INSTALLED_APP_CERTIFICATE_MISMATCH_SHA'+bits
+          PY
+          out="$RUNNER_TEMP/higi-v235-normal"
+          mkdir -p "$out"
+          cp "$signed" "$out/Higi-0.15.235.apk"
+          cp "$signed" "$out/Higi-latest.apk"
+          (cd "$out" && sha256sum Higi-0.15.235.apk Higi-latest.apk > SHA256SUMS.txt)
+          echo "QA_NORMAL_SIGNED_APK_READY"
+      - name: Preserve verified normal APK for release approval
+        uses: actions/upload-artifact@v4
+        with:
+          name: Higi-0.15.235-normal-validated
+          path: ${{ runner.temp }}/higi-v235-normal
+          if-no-files-found: error
+          retention-days: 7
+      - name: Remove disposable source and test output
+        if: always()
+        shell: bash
+        run: |
+          rm -rf "$RUNNER_TEMP/higi-source" "$RUNNER_TEMP/higi-extracted" "$RUNNER_TEMP/android-ocr-baseline.txt"
+          rm -f "$RUNNER_TEMP/higi-original-signing.keystore" "$RUNNER_TEMP/higi-signing-cert.der" "$HOME/.android/debug.keystore"
