@@ -1,0 +1,14 @@
+{
+  "channel": "normal",
+  "version": "0.15.238",
+  "versionCode": 388,
+  "packageName": "com.example.hebrewcrossword",
+  "distributionOnly": true,
+  "sourceBuildCommit": "14d3ee12928cb8d3d1fb59278fe96522ff788dcd",
+  "sourceBuildRun": 48704104842,
+  "artifactId": 16483019362,
+  "artifactSha256": "4bd65d371bc39068a8741e2d3b5cec3b2cef4934b269334ef355bb5524083724",
+  "signerSha256": "3d3045b10214de7fdc3f08c254a3475d95fa2294cd8fcfa5afcb768f46735599",
+  "previousNormal": "v0.15.237",
+  "notes": "Exact QA-validated signed normal APK. Narrow mixed Unicode span handling with seven new tests. All 234 JVM tests passed; prior 21-issue corpus, personal sync regression, real-page Android OCR and web-worker QA preserved. New issue printed orientation and real-device import visibility still require validation. No Firebase rules or forced minimum-version changes."
+}
