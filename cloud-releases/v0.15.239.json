@@ -1,0 +1,14 @@
+{
+  "channel": "normal",
+  "version": "0.15.239",
+  "versionCode": 389,
+  "packageName": "com.example.hebrewcrossword",
+  "distributionOnly": true,
+  "sourceBuildCommit": "d2ac085efd8f5258f302ba65148fd3da9a07824e",
+  "sourceBuildRun": 51133375976,
+  "artifactId": 17580236582,
+  "artifactSha256": "93e2e6e72e9762757cb423e63b6dcb28e17acacd69a30574417139c57c298220",
+  "signerSha256": "3d3045b10214de7fdc3f08c254a3475d95fa2294cd8fcfa5afcb768f46735599",
+  "previousNormal": "v0.15.238",
+  "notes": "Fix cross-direction compound clues in Higayon and AI imports. Validate linked entries against their combined grid length and recognize explicit Hebrew references without a printed length. All 242 JVM tests and Android OCR checks passed. No change to the minimum supported version."
+}
