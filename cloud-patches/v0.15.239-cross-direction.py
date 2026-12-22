@@ -13,7 +13,7 @@ def new(p,s):
     p.write_text('package com.example.hebrewcrossword\n\n'+s)
 
 new(base/'CrossDirection.kt',r'''internal object CrossDirection {
-    private val ref=Regex("""^\s*(?:ראה|ראו|ר\s*['׳״])\s*(\d{1,3})\s*(אופקי|מאוזן|אנכי|מאונך)\s*[.!?]?\s*$""")
+    private val ref=ClueAnnotationSemantics.printedLink
     private val joint=Regex("""^\s*(\d{1,3})\s*\+\s*(\d{1,3})\s*(אופקי|מאוזן|אנכי|מאונך)\s*[.:：]?""")
     private fun dir(s:String)=if(s=="אופקי"||s=="מאוזן") Direction.HORIZONTAL else Direction.VERTICAL
     fun target(text:String):ClueEditorModel.Key? {
@@ -47,6 +47,8 @@ new(base/'CrossDirection.kt',r'''internal object CrossDirection {
         fun check(d:Direction,rows:Map<Int,String>,other:Map<Int,String>){
             for((n,text) in rows){
                 val t=target(text)
+                if(t!=null && t.direction==d && (t.number==n || AnswerLengths.last(rows[t.number].orEmpty())==null))
+                    throw InvalidDecodeException("ENUMERATION_MISMATCH","הפניה חסרה $n")
                 if(t!=null && t.direction!=d){
                     val main=other[t.number].orEmpty()
                     val total=AnswerLengths.last(main)?.total
@@ -74,7 +76,10 @@ change('StructuredSourceParser','for(joined in joinedClues){','''for(joined in j
                 here[n]=joined.value
                 continue
             }''')
-change('ClueAnnotationSemantics','hasNumericLength(text) || isCrossReference(text)','hasNumericLength(text) || isCrossReference(text) || CrossDirection.target(text)!=null')
+change('ClueAnnotationSemantics','    fun hasRequiredLength',r'''    internal val printedLink=Regex("""^\s*(?:ראה|ראו|ר\s*['׳״])\s*(\d{1,3})\s*(אופקי|מאוזן|אנכי|מאונך)\s*[.!?]?\s*$""")
+
+    fun hasRequiredLength''')
+change('ClueAnnotationSemantics','hasNumericLength(text) || isCrossReference(text)','hasNumericLength(text) || isCrossReference(text) || printedLink.matches(text)')
 change('ClueAnnotationSemantics','        - סוגריים של קיצורי','''        - בהגדרה משולבת שמור את הכותרת המלאה עם שני המספרים, סימן הפלוס והכיוון בתוך text. שייך אותה למספר שאליו מפנה שורת ההפניה. החזר גם את ההפניה בשורה נפרדת עם מספרה וכיוונה המקוריים ואורכים ריקים. ספור כל שורה פעם אחת בטור שלה.
         - סוגריים של קיצורי''')
 change('DecodeValidation','val lengths=GridConsistency','CrossDirection.validate(crossword,parsed)\n        val lengths=GridConsistency')
