@@ -904,8 +904,8 @@ jobs:
           for line in corpus_lines: print(line)
           assert any(s.get('name','').endswith('PersonalSyncDiagnosticsV237Test') and int(s.get('tests','0'))==19 for s in suites)
           assert any(s.get('name','').endswith('PressReaderMixedSpanV238Test') and int(s.get('tests','0'))==7 for s in suites)
-          PY
           assert any(s.get('name','').endswith('CrossDirectionV239Test') and int(s.get('tests','0'))==8 for s in suites)
+          PY
       - name: Enable KVM for isolated emulator
         shell: bash
         run: |
