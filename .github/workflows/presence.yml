@@ -22,9 +22,9 @@ jobs:
       - name: Test first connection, returning user and denied anonymous transport on localhost
         run: |
           set -eu
-          echo '{"emulators":{"database":{"host":"127.0.0.1","port":9000},"ui":{"enabled":false}},"database":{"rules":"rules.json"}}' > firebase.json
+          echo '{"emulators":{"auth":{"host":"127.0.0.1","port":9099},"database":{"host":"127.0.0.1","port":9000},"ui":{"enabled":false}},"database":{"rules":"rules.json"}}' > firebase.json
           cat > rules.json <<'RULES'
-          {"rules": {"appPresence": {"$uid": {".write": "auth != null && auth.uid === $uid", ".validate": "!newData.exists() || (newData.hasChildren(['online','lastSeen','versionCode','versionName']) && newData.child('online').isBoolean() && newData.child('lastSeen').isNumber() && newData.child('versionCode').isNumber() && newData.child('versionName').isString() && newData.child('versionName').val().length <= 30 && (!newData.child('connectedAt').exists() || newData.child('connectedAt').isNumber()))"}}, "rooms": {"$roomId": {".write": "auth != null && ((!data.exists() && newData.exists() && newData.child('meta').child('createdBy').val() === auth.uid && newData.child('members').child(auth.uid).child('hasPuzzle').val() === true) || (data.exists() && !newData.exists() && data.child('members').child(auth.uid).child('hasPuzzle').val() === true))", "meta": {".read": "auth != null"}}}}}
+          {"rules": {"appPresence": {"$uid": {".write": "auth != null && auth.uid === $uid", ".validate": "!newData.exists() || (newData.hasChildren(['online','lastSeen','versionCode','versionName']) && newData.child('online').isBoolean() && newData.child('lastSeen').isNumber() && newData.child('versionCode').isNumber() && newData.child('versionName').isString() && newData.child('versionName').val().length <= 30 && (!newData.child('connectedAt').exists() || newData.child('connectedAt').isNumber()))"}}, "rooms": {"$roomId": {".write": "auth != null && ((!data.exists() && newData.exists() && newData.child('meta').child('createdBy').val() === auth.uid && newData.child('members').child(auth.uid).child('hasPuzzle').val() === true) || (data.exists() && !newData.exists() && data.child('members').child(auth.uid).child('hasPuzzle').val() === true))", "meta": {".read": "auth != null", ".validate": "newData.hasChildren(['puzzleName','createdBy','createdByName','createdAt','version','minAppVersionCode','minAppVersionName']) && newData.child('puzzleName').isString() && newData.child('puzzleName').val().length > 0 && newData.child('puzzleName').val().length <= 120 && newData.child('createdBy').isString() && newData.child('createdByName').isString() && newData.child('createdByName').val().length <= 40 && newData.child('minAppVersionCode').isNumber() && newData.child('minAppVersionCode').val() >= 120 && newData.child('minAppVersionName').isString() && newData.child('minAppVersionName').val().length <= 20"}, "members": {"$uid": {".validate": "!newData.exists() || (auth.uid === $uid && newData.hasChildren(['name','hasPuzzle','joinedAt','appVersionCode','appVersionName']) && newData.child('name').isString() && newData.child('name').val().length > 0 && newData.child('name').val().length <= 40 && newData.child('hasPuzzle').val() === true && newData.child('appVersionCode').isNumber() && newData.child('appVersionCode').val() >= 120 && newData.child('appVersionName').isString() && newData.child('appVersionName').val().length <= 30 && (!newData.child('ready').exists() || newData.child('ready').isBoolean()) && (!newData.child('leftAt').exists() || newData.child('leftAt').isNumber()))"}}, "race": {"phase": {".validate": "newData.isString() && (newData.val() === 'lobby' || newData.val() === 'countdown' || newData.val() === 'playing' || newData.val() === 'finished')"}, "timeLimitSec": {".validate": "newData.isNumber() && newData.val() >= 10 && newData.val() <= 600"}, "interClueDelaySec": {".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 60"}, "sourceImageUrl": {".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 2500 && newData.val().beginsWith('https://'))"}, "skippedClueDelaySec": {".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 60"}, "extensionSec": {".validate": "newData.isNumber() && newData.val() >= 10 && newData.val() <= 300"}, "timeoutMode": {".validate": "newData.isString() && (newData.val() === 'reveal' || newData.val() === 'defer')"}, "voteApprovalMode": {".validate": "newData.isString() && (newData.val() === 'majority' || newData.val() === 'unanimous')"}, "showClueNumber": {".validate": "newData.isBoolean()"}, "showDirection": {".validate": "newData.isBoolean()"}, "clueTextSizeSp": {".validate": "newData.isNumber() && newData.val() >= 16 && newData.val() <= 22"}, "timerTextSizeSp": {".validate": "newData.isNumber() && newData.val() >= 20 && newData.val() <= 28"}, "autoKeyboard": {".validate": "newData.isBoolean()"}, "seed": {".validate": "newData.isNumber()"}, "configRevision": {".validate": "newData.isNumber()"}, "countdownStartedAt": {".validate": "!newData.exists() || newData.isNumber()"}, "countdownRoster": {".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 5000)"}, "currentIndex": {".validate": "newData.isNumber() && newData.val() >= -1 && newData.val() <= 2000"}, "roundStartedAt": {".validate": "!newData.exists() || newData.isNumber()"}, "extensionRound": {".validate": "newData.isNumber() && newData.val() >= -1 && newData.val() <= 2000"}, "currentKey": {".validate": "!newData.exists() || (newData.isString() && newData.val().length > 1 && newData.val().length <= 20)"}, "clueProtocol": {".validate": "!newData.exists() || newData.val() === 'current-clue-only-v171'"}, "currentClueText": {".validate": "!newData.exists() || (newData.isString() && newData.val().length > 0 && newData.val().length <= 2000)"}, "finishReason": {".validate": "!newData.exists() || (newData.isString() && (newData.val() === 'completed' || newData.val() === 'last-standing'))"}, "winnerUid": {".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 128)"}, "winnerName": {".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 40)"}, "finishedAt": {".validate": "!newData.exists() || newData.isNumber()"}, "paused": {".validate": "newData.isBoolean()"}, "pausedAt": {".validate": "newData.isNumber() && newData.val() >= 0"}, "pausedByUid": {".validate": "newData.isString() && newData.val().length <= 128"}, "pausedByName": {".validate": "newData.isString() && newData.val().length <= 40"}, "resumeCountdownStartedAt": {".validate": "newData.isNumber() && newData.val() >= 0"}, "advanceDueAt": {".validate": "newData.isNumber() && newData.val() >= 0"}}}}}}
           RULES
           cat > test.cjs <<'JS'
           const {initializeTestEnvironment,assertFails,assertSucceeds}=require('@firebase/rules-unit-testing');
@@ -53,14 +53,42 @@ jobs:
               await assertSucceeds(db.ref('rooms/sample/meta').once('value'));
               await assertFails(e.unauthenticatedContext().database().ref('rooms/sample/meta').once('value'));
               console.log("create");
-              await assertSucceeds(db.ref('rooms/sample').set({meta:{createdBy:'first'},members:{first:{hasPuzzle:true}}}));
-              await assertFails(db.ref('rooms/other').set({meta:{createdBy:'other'},members:{first:{hasPuzzle:true}}}));
+              const appSDK=require('firebase/app'),authSDK=require('firebase/auth'),rt=require('firebase/database');
+              for(const ver of [389,390]){
+                const app=appSDK.initializeApp({apiKey:'demo-key',projectId:'demo-higi',databaseURL:'https://demo-higi.firebaseio.com'},'scenario'+ver);
+                const auth=authSDK.getAuth(app);
+                authSDK.connectAuthEmulator(auth,'http://127.0.0.1:9099');
+                const database=rt.getDatabase(app);
+                rt.connectDatabaseEmulator(database,'127.0.0.1',9000);
+                const user=(await authSDK.signInAnonymously(auth)).user;
+                if(!user.isAnonymous)throw Error('expected anonymous');
+                const uid=user.uid;
+                const presence=rt.ref(database,'appPresence/'+uid);
+                const v='0.15.'+(ver-150);
+                const row={versionName:v,versionCode:ver,lastSeen:rt.serverTimestamp(),online:false};
+                const meta={createdBy:uid,createdByName:'Test',createdAt:rt.serverTimestamp(),puzzleName:'Test',version:12,mode:'race',maxPlayers:0,minAppVersionCode:321,minAppVersionName:'0.15.171'};
+                const member={name:'Test',hasPuzzle:true,joinedAt:rt.serverTimestamp(),ready:false,appVersionCode:ver,appVersionName:v};
+                const race={phase:'lobby',timeLimitSec:60,interClueDelaySec:10,skippedClueDelaySec:0,extensionSec:30,timeoutMode:'defer',voteApprovalMode:'majority',showClueNumber:false,showDirection:false,clueTextSizeSp:18,timerTextSizeSp:24,autoKeyboard:false,configRevision:rt.serverTimestamp(),currentIndex:-1,extensionRound:-1,paused:false,pausedAt:0,pausedByUid:'',pausedByName:'',resumeCountdownStartedAt:0,advanceDueAt:0};
+                for(const fresh of [true,false]){
+                  if(!fresh){await user.getIdToken(true); if(auth.currentUser.uid!==uid) throw Error('changed UID')}
+                  const reg=rt.onDisconnect(presence);
+                  if(ver===389 && fresh)await assertFails(reg.update(old));
+                  else await assertSucceeds(ver===389?reg.update(old):reg.set(row));
+                  await assertSucceeds(rt.update(presence,{...row,online:true,connectedAt:rt.serverTimestamp()}));
+                  const room=rt.ref(database,'rooms/test'+ver+fresh);
+                  await assertSucceeds(rt.set(room,{meta,members:{[uid]:member},race}));
+                  await assertSucceeds(db.ref('rooms/test'+ver+fresh+'/meta').once('value'));
+                  await assertFails(rt.set(rt.ref(database,'rooms/wrong'+ver+fresh),{meta:{...meta,createdBy:'other'},members:{[uid]:member},race}));
+                  console.log('PASS_ANON version='+v+' freshPresence='+fresh+' onlineWrite=true roomCreate=true otherUserPreview=true wrongOwnerDenied=true');
+                }
+                await appSDK.deleteApp(app);
+              }
               fs.writeFileSync('result',legacy);
             }finally{await e.cleanup()}
           }
           check().then(()=>process.exit(0),err=>{console.error(err);process.exit(1)});
           JS
-          ./node_modules/.bin/firebase emulators:exec --only database --project demo-higi 'timeout 90 node test.cjs'
+          ./node_modules/.bin/firebase emulators:exec --only auth,database --project demo-higi 'timeout 90 node test.cjs'
           echo "legacy=$(cat result)" >> "$GITHUB_ENV"
       - name: Incomplete disconnect registration denied on first use
         if: env.legacy == 'denied'
