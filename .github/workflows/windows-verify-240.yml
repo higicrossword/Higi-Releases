@@ -134,8 +134,8 @@ jobs:
           import json,hashlib,gzip
           import runpy,copy
           m=globals().copy()
-          params={k:{'defaultValue':{'value':v}} for k,v in dict(minVersionCode='372',latestVersionCode='372',forceUpdate='true').items()}
-          d={'parameterGroups':{'main':{'parameters':params}},'version':{'versionNumber':'6'},'parameters':{'unrelated':{'defaultValue':{'value':'hello'}}}}
+          fixture_params={k:{'defaultValue':{'value':v}} for k,v in dict(minVersionCode='372',latestVersionCode='372',forceUpdate='true').items()}
+          d={'parameterGroups':{'main':{'parameters':fixture_params}},'version':{'versionNumber':'6'},'parameters':{'unrelated':{'defaultValue':{'value':'hello'}}}}
           base=copy.deepcopy(d)
           new=m['prepare'](d)
           assert d==base and m['values'](new)==m['TARGET'] and new['parameters']==base['parameters']
