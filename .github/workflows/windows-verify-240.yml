@@ -1,0 +1,195 @@
+name: Test Windows Remote Config launcher with mock data
+on:
+  push:
+    branches: ['qa/v0.15.240-presence-test']
+    paths: ['.github/workflows/windows-verify-240.yml']
+permissions: {}
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exercise CMD parser, Python launcher and stub HTTP endpoints
+        shell: pwsh
+        run: |
+          @'
+          @echo off
+          rem = r"""
+          setlocal EnableExtensions DisableDelayedExpansion
+          title Higi 0.15.240 - Firebase Remote Config
+          where gcloud.cmd >nul 2>&1
+          if errorlevel 1 (
+            echo Google Cloud CLI not found. Open Google Cloud SDK Shell and run this file again.
+            pause
+            exit /b 1
+          )
+          set "RUNTIME="
+          for /f "delims=" %%P in ('where gcloud.cmd') do if exist "%%~dpP..\platform\bundledpython\python.exe" set "RUNTIME=%%~dpP..\platform\bundledpython\python.exe"
+          if defined RUNTIME goto ready
+          if defined CLOUDSDK_PYTHON if exist "%CLOUDSDK_PYTHON%" set "RUNTIME=%CLOUDSDK_PYTHON%"
+          if defined RUNTIME goto ready
+          where py.exe >nul 2>&1
+          if errorlevel 1 goto standard
+          py.exe -3 -I -x "%~f0"
+          goto done
+          :standard
+          set "RUNTIME=python.exe"
+          :ready
+          "%RUNTIME%" -I -x "%~f0"
+          :done
+          set "RESULT=%ERRORLEVEL%"
+          if not "%RESULT%"=="0" echo Operation stopped. If login expired, use gcloud auth login and try again after checking the policy.
+          pause
+          exit /b %RESULT%
+          """
+          """Run with Python 3 in Google Cloud Shell or on a computer signed into gcloud.
+          No packages required. The project and expected APK are pinned to this release.
+          """
+          import copy, datetime, gzip, hashlib, json, os, pathlib, shutil, subprocess, sys
+          from urllib.request import Request, urlopen
+
+          PROJECT = 'demo-higi'
+          URL = 'https://firebase.invalid/v1/projects/'+PROJECT+'/remoteConfig'
+          APK = 'https://github.invalid/higicrossword/Higi-Releases/releases/latest/download/Higi-latest.apk'
+          EXPECTED = 'APK_DIGEST'
+          TARGET = dict(minVersionCode='390', latestVersionCode='390', forceUpdate='true')
+
+          def check_apk():
+              digest = hashlib.sha256()
+              with urlopen(APK, timeout=90) as f:
+                  for block in iter(lambda: f.read(1024*1024), b''):
+                      digest.update(block)
+              if digest.hexdigest()!=EXPECTED:
+                  raise RuntimeError('Latest APK differs from the verified 0.15.240 release. Stopping.')
+
+          def params(doc):
+              groups=[doc]+list(doc.get('parameterGroups',{}).values())
+              result={}
+              for key in TARGET:
+                  found=[g['parameters'][key] for g in groups if key in g.get('parameters',{})]
+                  if len(found)!=1 or found[0].get('conditionalValues') or 'value' not in found[0].get('defaultValue',{}):
+                      raise RuntimeError('Missing, ambiguous or conditional parameter: '+key)
+                  result[key]=found[0]['defaultValue']
+              return result
+
+          def values(doc):
+              return {k:v['value'] for k,v in params(doc).items()}
+
+          def prepare(doc):
+              updated=copy.deepcopy(doc)
+              current=values(updated)
+              for key,d in params(updated).items():
+                  if key!='forceUpdate' and int(current[key])>390:
+                      raise RuntimeError('A newer release policy is already active.')
+                  d['value']=TARGET[key]
+              updated.pop('version',None)
+              return updated
+
+          def request(token,doc=None,tag=None,validate=False):
+              headers={'Authorization':'Bearer '+token,'Accept-Encoding':'gzip'}
+              payload=None
+              if doc is not None:
+                  if not tag or tag=='*': raise RuntimeError('Missing ETag')
+                  headers.update({'If-Match':tag,'Content-Type':'application/json; charset=utf-8'})
+                  payload=json.dumps(doc,ensure_ascii=False).encode()
+              url=URL+('?validateOnly=true' if validate else '')
+              with urlopen(Request(url,data=payload,headers=headers,method='GET' if doc is None else 'PUT'),timeout=45) as f:
+                  data=f.read()
+                  if f.headers.get('Content-Encoding')=='gzip': data=gzip.decompress(data)
+                  return json.loads(data or b'{}'), f.headers.get('ETag')
+
+          def main():
+              print('Higi 0.15.240 (390) - checking the public APK before accessing Remote Config...')
+              check_apk()
+              print('APK verified. Opening Firebase Remote Config...')
+              cli=shutil.which("gcloud.cmd" if os.name=="nt" else "gcloud")
+              if not cli: raise RuntimeError('Open Google Cloud Shell or install gcloud first.')
+              token=subprocess.check_output([cli,'auth','print-access-token'],text=True).strip()
+              doc,tag=request(token)
+              print('Project',PROJECT,'current',values(doc))
+              if values(doc)==TARGET:
+                  print('The required policy is already active.');return
+              updated=prepare(doc)
+              backup=pathlib.Path.home()/('higi-remote-config-'+datetime.datetime.now().strftime('%Y%m%d-%H%M%S')+'.json')
+              with os.fdopen(os.open(backup, os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600),'w',encoding='utf-8') as f:
+                  json.dump(doc,f,indent=2,ensure_ascii=False)
+              print('Backup:',backup)
+              print('New values:',TARGET)
+              request(token,updated,tag,True)
+              if input("Validation passed. Type 390 to require Higi 0.15.240 for all clients: ").strip()!="390":
+                  print('No change published.');return
+              check_apk()
+              print('Publishing the validated template...')
+              request(token,updated,tag)
+              live,_=request(token)
+              if values(live)!=TARGET: raise RuntimeError('Read-back mismatch. Check Firebase Console before retrying.')
+              print('Verified published config:',live.get('version',{}).get('versionNumber'),values(live))
+
+          from unittest.mock import patch
+          from pathlib import Path
+          from tempfile import TemporaryDirectory
+          import json,hashlib,gzip
+          import runpy,copy
+          m=globals().copy()
+          params={k:{'defaultValue':{'value':v}} for k,v in dict(minVersionCode='372',latestVersionCode='372',forceUpdate='true').items()}
+          d={'parameterGroups':{'main':{'parameters':params}},'version':{'versionNumber':'6'},'parameters':{'unrelated':{'defaultValue':{'value':'hello'}}}}
+          base=copy.deepcopy(d)
+          new=m['prepare'](d)
+          assert d==base and m['values'](new)==m['TARGET'] and new['parameters']==base['parameters']
+          for problem in ['conditional','duplicate','newer','missing']:
+           doc=copy.deepcopy(base)
+           fields=doc['parameterGroups']['main']['parameters']
+           if problem=='conditional': fields['forceUpdate']['conditionalValues']={'US':{'value':'false'}}
+           if problem=='duplicate':doc['parameters']['forceUpdate']=fields['forceUpdate']
+           if problem=='newer':fields['latestVersionCode']['defaultValue']['value']='391'
+           if problem=='missing':fields.pop('minVersionCode')
+           try:m['prepare'](doc)
+           except RuntimeError:pass
+           else:raise Exception(problem)
+          print("5 policy tests passed")
+
+          class Response:
+           def __init__(self,body):
+            self.headers={'Content-Encoding':'gzip','ETag':'"v1"'}
+            self.body=body
+           def __enter__(self):return self
+           def __exit__(self,*args):pass
+           def read(self,*args):
+            b=self.body;self.body=b''
+            return b
+          for scenario in ['pass','abort','invalid_apk','changed_etag','already_set']:
+           writes=[]
+           def fake(req,timeout):
+            if isinstance(req,str):
+             assert req==m['APK']
+             return Response(b'invalid' if scenario=='invalid_apk' else b'apk')
+            assert req.full_url.startswith(m['URL'])
+            if req.method=='PUT':
+             assert req.get_header('If-match')=='"v1"'
+             assert json.loads(req.data)==new
+             if '?' in req.full_url:
+              assert req.full_url.endswith('?validateOnly=true')
+              writes.append('validate')
+             else:
+              if scenario=='changed_etag':raise ValueError()
+              writes.append('publish')
+            return Response(gzip.compress(json.dumps(new if 'publish' in writes or scenario=='already_set' else base).encode()))
+           with TemporaryDirectory() as tmp,patch.object(Path,'home',return_value=Path(tmp)),patch('shutil.which',return_value='mock-gcloud'),patch('subprocess.check_output',return_value='mock'),patch('builtins.input',return_value='n' if scenario=='abort' else '390'),patch.dict(m['main'].__globals__,{'urlopen':fake,'EXPECTED':hashlib.sha256(b'apk').hexdigest()}):
+            try:m['main']()
+            except (RuntimeError,ValueError):
+             assert scenario in ['changed_etag','invalid_apk']
+            assert writes=={'pass':['validate','publish'],'abort':['validate'],'invalid_apk':[],'changed_etag':['validate'],'already_set':[]}[scenario]
+            if writes:assert json.loads(next(Path(tmp).glob('*.json')).read_text())==base
+          print('5 full mock scenarios passed')
+
+          '@ | Set-Content 'Higi Require 240.cmd' -Encoding ascii
+          '@exit /b 2' | Set-Content 'gcloud.cmd' -Encoding ascii
+          $env:CLOUDSDK_PYTHON=(Get-Command python).Source
+          $env:Path="$pwd;$env:Path"
+          cmd /c 'call "Higi Require 240.cmd" < nul > test.log 2>&1'
+          $code=$LASTEXITCODE
+          Get-Content test.log
+          if ($code -ne 0 -or !(Select-String -Path test.log -Pattern "5 full mock scenarios passed")) {throw "Windows smoke check failed"}
