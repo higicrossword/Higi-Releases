@@ -174,6 +174,8 @@ jobs:
                       }
                       val uid=auth.currentUser!!.uid
                       val ref=db.getReference("appPresence/$uid")
+                      Log.i("HigiTest","database="+db.reference.toString())
+                      check(runCatching{waitFor(db.getReference("private/no-access").get())}.isFailure)
                       val old=mapOf<String,Any?>("online" to false,"lastSeen" to System.currentTimeMillis())
                       val full=old+mapOf("versionCode" to version+150,"versionName" to "0.15.$version")
                       val disconnect=runCatching{waitFor(if(version==239)ref.onDisconnect().updateChildren(old) else AuthRecovery240.run(auth,uid,"disconnect"){ref.onDisconnect().setValue(full)})}
@@ -199,6 +201,9 @@ jobs:
           gradle --no-daemon --max-workers=2 assembleDebug
           cat > run.sh <<'END'
           set -eu
+          for ns in demo-higi demo-higi-default-rtdb; do
+            curl -fsS -X PUT -H "Authorization: Bearer owner" --data-binary @rules.json "http://127.0.0.1:9000/.settings/rules.json?ns=$ns"
+          done
           adb reverse tcp:9099 tcp:9099
           adb reverse tcp:9000 tcp:9000
           adb install build/outputs/apk/debug/*apk
