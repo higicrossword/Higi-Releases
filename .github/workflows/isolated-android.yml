@@ -83,7 +83,10 @@ jobs:
                   denied && attempt==0 && expected.isNotBlank() && current==expected
               private fun detail(e:Exception?)= (e?.javaClass?.simpleName?:"none")+" code="+
                   ((e as? FirebaseAuthException)?.errorCode ?: if(denied(e))"PERMISSION_DENIED" else "other")
-              private fun denied(e:Exception?)=e is DatabaseException && e.message?.contains("permission denied",true)==true
+              private fun denied(e:Exception?)=e!=null && (
+                  (e is DatabaseException && e.message?.contains("permission denied",true)==true) ||
+                  e.message?.trim()?.equals("Permission denied",true)==true
+              )
               fun signIn(auth:FirebaseAuth):Task<AuthResult> = login.get {
                   if(auth.currentUser!=null) Tasks.forException<AuthResult>(IllegalStateException("Identity changed during sign-in"))
                   else {
@@ -137,7 +140,6 @@ jobs:
                   return attempt(0)
               }
           }
-
           END
           cat > src/main/java/Probe.kt <<'END'
           package com.example.hebrewcrossword
@@ -191,6 +193,12 @@ jobs:
                         }
                         waitFor(retry)
                         check(count==2 && auth.currentUser!!.uid==uid)
+                        var writes=0
+                        val rejected=AuthRecovery240.run(auth,uid,"wrong.owner"){
+                          writes++
+                          db.getReference("appPresence/other").setValue(full)
+                        }
+                        check(runCatching{waitFor(rejected)}.isFailure && writes==2 && auth.currentUser!!.uid==uid)
                       }
                       Log.i("HigiTest","PASS v=$version cached=$cached")
                     }catch(e:Throwable){Log.e("HigiTest","FAILED",e)}
