@@ -1,0 +1,229 @@
+name: Synthetic Android auth and presence regression
+on:
+  push:
+    branches: ['qa/v0.15.240-presence-test']
+    paths: ['.github/workflows/isolated-android.yml']
+permissions: {}
+jobs:
+  smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+          cache-disabled: true
+      - name: Build isolated app with synthetic Firebase settings
+        run: |
+          set -eu
+          mkdir -p src/main/java
+          echo '{"emulators":{"auth":{"host":"127.0.0.1","port":9099},"database":{"host":"127.0.0.1","port":9000},"ui":{"enabled":false}},"database":{"rules":"rules.json"}}' > firebase.json
+          cat > rules.json <<'END'
+          {"rules": {"appPresence": {"$uid": {".write": "auth != null && auth.uid === $uid", ".validate": "!newData.exists() || (newData.hasChildren(['online','lastSeen','versionCode','versionName']) && newData.child('online').isBoolean() && newData.child('lastSeen').isNumber() && newData.child('versionCode').isNumber() && newData.child('versionName').isString() && newData.child('versionName').val().length <= 30 && (!newData.child('connectedAt').exists() || newData.child('connectedAt').isNumber()))"}}, "rooms": {"$roomId": {".write": "auth != null && ((!data.exists() && newData.exists() && newData.child('meta').child('createdBy').val() === auth.uid && newData.child('members').child(auth.uid).child('hasPuzzle').val() === true) || (data.exists() && !newData.exists() && data.child('members').child(auth.uid).child('hasPuzzle').val() === true))", "meta": {".read": "auth != null", ".validate": "newData.hasChildren(['puzzleName','createdBy','createdByName','createdAt','version','minAppVersionCode','minAppVersionName']) && newData.child('puzzleName').isString() && newData.child('puzzleName').val().length > 0 && newData.child('puzzleName').val().length <= 120 && newData.child('createdBy').isString() && newData.child('createdByName').isString() && newData.child('createdByName').val().length <= 40 && newData.child('minAppVersionCode').isNumber() && newData.child('minAppVersionCode').val() >= 120 && newData.child('minAppVersionName').isString() && newData.child('minAppVersionName').val().length <= 20"}, "members": {"$uid": {".validate": "!newData.exists() || (auth.uid === $uid && newData.hasChildren(['name','hasPuzzle','joinedAt','appVersionCode','appVersionName']) && newData.child('name').isString() && newData.child('name').val().length > 0 && newData.child('name').val().length <= 40 && newData.child('hasPuzzle').val() === true && newData.child('appVersionCode').isNumber() && newData.child('appVersionCode').val() >= 120 && newData.child('appVersionName').isString() && newData.child('appVersionName').val().length <= 30 && (!newData.child('ready').exists() || newData.child('ready').isBoolean()) && (!newData.child('leftAt').exists() || newData.child('leftAt').isNumber()))"}}, "race": {"phase": {".validate": "newData.isString() && (newData.val() === 'lobby' || newData.val() === 'countdown' || newData.val() === 'playing' || newData.val() === 'finished')"}, "timeLimitSec": {".validate": "newData.isNumber() && newData.val() >= 10 && newData.val() <= 600"}, "interClueDelaySec": {".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 60"}, "sourceImageUrl": {".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 2500 && newData.val().beginsWith('https://'))"}, "skippedClueDelaySec": {".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 60"}, "extensionSec": {".validate": "newData.isNumber() && newData.val() >= 10 && newData.val() <= 300"}, "timeoutMode": {".validate": "newData.isString() && (newData.val() === 'reveal' || newData.val() === 'defer')"}, "voteApprovalMode": {".validate": "newData.isString() && (newData.val() === 'majority' || newData.val() === 'unanimous')"}, "showClueNumber": {".validate": "newData.isBoolean()"}, "showDirection": {".validate": "newData.isBoolean()"}, "clueTextSizeSp": {".validate": "newData.isNumber() && newData.val() >= 16 && newData.val() <= 22"}, "timerTextSizeSp": {".validate": "newData.isNumber() && newData.val() >= 20 && newData.val() <= 28"}, "autoKeyboard": {".validate": "newData.isBoolean()"}, "seed": {".validate": "newData.isNumber()"}, "configRevision": {".validate": "newData.isNumber()"}, "countdownStartedAt": {".validate": "!newData.exists() || newData.isNumber()"}, "countdownRoster": {".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 5000)"}, "currentIndex": {".validate": "newData.isNumber() && newData.val() >= -1 && newData.val() <= 2000"}, "roundStartedAt": {".validate": "!newData.exists() || newData.isNumber()"}, "extensionRound": {".validate": "newData.isNumber() && newData.val() >= -1 && newData.val() <= 2000"}, "currentKey": {".validate": "!newData.exists() || (newData.isString() && newData.val().length > 1 && newData.val().length <= 20)"}, "clueProtocol": {".validate": "!newData.exists() || newData.val() === 'current-clue-only-v171'"}, "currentClueText": {".validate": "!newData.exists() || (newData.isString() && newData.val().length > 0 && newData.val().length <= 2000)"}, "finishReason": {".validate": "!newData.exists() || (newData.isString() && (newData.val() === 'completed' || newData.val() === 'last-standing'))"}, "winnerUid": {".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 128)"}, "winnerName": {".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 40)"}, "finishedAt": {".validate": "!newData.exists() || newData.isNumber()"}, "paused": {".validate": "newData.isBoolean()"}, "pausedAt": {".validate": "newData.isNumber() && newData.val() >= 0"}, "pausedByUid": {".validate": "newData.isString() && newData.val().length <= 128"}, "pausedByName": {".validate": "newData.isString() && newData.val().length <= 40"}, "resumeCountdownStartedAt": {".validate": "newData.isNumber() && newData.val() >= 0"}, "advanceDueAt": {".validate": "newData.isNumber() && newData.val() >= 0"}}}}}}
+          END
+          npm install --no-fund --ignore-scripts --no-audit firebase-tools@14
+          echo 'android.useAndroidX=true' > gradle.properties
+          cat > settings.gradle <<'END'
+          pluginManagement { repositories { google(); maven { url "https://maven-central.storage-download.googleapis.com/maven2/" }; gradlePluginPortal(); mavenCentral() } }
+          dependencyResolutionManagement { repositories { google(); maven { url "https://maven-central.storage-download.googleapis.com/maven2/" }; mavenCentral() } }
+          rootProject.name="isolated"
+          END
+          cat > build.gradle <<'END'
+          plugins {
+            id 'com.android.application' version '8.10.1'
+            id 'org.jetbrains.kotlin.android' version '2.3.21'
+          }
+          android {
+            namespace 'com.example.higisynthetic'
+            compileSdk 35
+            defaultConfig { minSdk 24; targetSdk 35 }
+            compileOptions {sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17}
+          }
+          kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }
+          dependencies {
+            implementation platform('com.google.firebase:firebase-bom:34.19.0')
+            implementation 'com.google.firebase:firebase-auth'
+            implementation 'com.google.firebase:firebase-database'
+          }
+          END
+          echo '<manifest xmlns:android="http://schemas.android.com/apk/res/android"><uses-permission android:name="android.permission.INTERNET"/><application android:usesCleartextTraffic="true"><activity android:name="com.example.hebrewcrossword.Probe" android:exported="true"/></application></manifest>' > src/main/AndroidManifest.xml
+          cat > src/main/java/Coordinator.kt <<'END'
+          package com.example.hebrewcrossword
+
+          import com.google.android.gms.tasks.Task
+          import com.google.android.gms.tasks.Tasks
+          import com.google.firebase.auth.AuthResult
+          import com.google.firebase.auth.FirebaseAuth
+          import com.google.firebase.auth.FirebaseAuthException
+          import com.google.firebase.auth.GetTokenResult
+          import com.google.firebase.database.DatabaseException
+          import android.os.SystemClock
+
+          internal class Flight240<T>(private val finished:(T)->Boolean) {
+              private var active:T?=null
+              @Synchronized fun get(start:()->T):T {
+                  active?.let { if(!finished(it))return it }
+                  return start().also { active=it }
+              }
+              @Synchronized fun clear(value:T){ if(active===value)active=null }
+          }
+
+          internal object AuthRecovery240 {
+              private val login=Flight240<Task<AuthResult>>{it.isComplete}
+              private val tokens=mutableMapOf<String,Task<GetTokenResult>>()
+              private val forcedAt=mutableMapOf<String,Long>()
+              fun mayRetry(denied:Boolean,attempt:Int,expected:String,current:String?)=
+                  denied && attempt==0 && expected.isNotBlank() && current==expected
+              private fun detail(e:Exception?)= (e?.javaClass?.simpleName?:"none")+" code="+
+                  ((e as? FirebaseAuthException)?.errorCode ?: if(denied(e))"PERMISSION_DENIED" else "other")
+              private fun denied(e:Exception?)=e is DatabaseException && e.message?.contains("permission denied",true)==true
+              fun signIn(auth:FirebaseAuth):Task<AuthResult> = login.get {
+                  if(auth.currentUser!=null) Tasks.forException<AuthResult>(IllegalStateException("Identity changed during sign-in"))
+                  else {
+                      DebugLog.i("AUTH240","anonymous start")
+                      auth.signInAnonymously().addOnCompleteListener { t->
+                          login.clear(t)
+                          DebugLog.i("AUTH240","anonymous ok="+t.isSuccessful+" uid="+DebugLog.compactId(auth.currentUser?.uid)+" "+detail(t.exception))
+                      }
+                  }
+              }
+              @Synchronized private fun refresh(auth:FirebaseAuth,uid:String):Task<GetTokenResult>{
+                  val user=auth.currentUser
+                  if(user==null||user.uid!=uid)return Tasks.forException(IllegalStateException("Identity changed"))
+                  tokens[uid]?.let{return it}
+                  val now=SystemClock.elapsedRealtime()
+                  val force=now-(forcedAt[uid]?:-60000L)>=30000L
+                  if(force)forcedAt[uid]=now
+                  DebugLog.i("AUTH240","token uid="+DebugLog.compactId(uid)+" force="+force+" anonymous="+user.isAnonymous)
+                  val task=user.getIdToken(force)
+                  tokens[uid]=task
+                  task.addOnCompleteListener { t->
+                      synchronized(this){if(tokens[uid]===t)tokens.remove(uid)}
+                      DebugLog.i("AUTH240","token ok="+t.isSuccessful+" sameUid="+(auth.currentUser?.uid==uid)+" "+detail(t.exception))
+                  }
+                  return task
+              }
+              fun <T> run(auth:FirebaseAuth?,uid:String,op:String,action:()->Task<T>):Task<T>{
+                  val trace=DebugLog.newTraceId("fb")
+                  val id=DebugLog.compactId(uid)
+                  fun fail():Task<T> = Tasks.forException(IllegalStateException("זהות המשתמש השתנתה. יש לפתוח מחדש את החדר."))
+                  if(auth==null || uid.isBlank())return fail()
+                  fun attempt(n:Int):Task<T>{
+                      val user=auth.currentUser
+                      if(user==null||user.uid!=uid)return fail()
+                      val label="op=$op trace=$trace uid=$id attempt=$n anonymous="+user.isAnonymous
+                      val start=SystemClock.elapsedRealtime()
+                      DebugLog.i("AUTH240","begin $label")
+                      return action().continueWithTask<T> { result ->
+                          val current=auth.currentUser?.uid
+                          val error=result.exception
+                          DebugLog.i("AUTH240","end $label ok="+result.isSuccessful+" sameUid="+(uid==current)+" ms="+(SystemClock.elapsedRealtime()-start)+" "+detail(error))
+                          if(current!=uid)fail()
+                          else if(!mayRetry(denied(error),n,uid,current))result
+                          else refresh(auth,uid).continueWithTask<T> { token ->
+                              if(!token.isSuccessful || token.result.token.isNullOrBlank())result
+                              else if(auth.currentUser?.uid!=uid)fail()
+                              else attempt(n+1)
+                          }
+                      }
+                  }
+                  return attempt(0)
+              }
+          }
+
+          END
+          cat > src/main/java/Probe.kt <<'END'
+          package com.example.hebrewcrossword
+          import android.util.Log
+          import com.google.firebase.*
+          import com.google.firebase.auth.FirebaseAuth
+          import com.google.firebase.database.FirebaseDatabase
+          import com.google.android.gms.tasks.Tasks
+          import com.google.android.gms.tasks.Task
+          object DebugLog {
+              fun compactId(value:String?)="hidden"
+              fun i(tag:String,message:String){Log.i("HigiTest",message)}
+              fun newTraceId(prefix:String)=prefix
+          }
+          class Probe:android.app.Activity(){
+              fun <T> waitFor(t:Task<T>):T=Tasks.await(t,20,java.util.concurrent.TimeUnit.SECONDS)
+              override fun onCreate(b:android.os.Bundle?){
+                  super.onCreate(b)
+                  val version=intent.getIntExtra("version",240)
+                  val opts=FirebaseOptions.Builder().setProjectId("demo-higi").setApplicationId("1:1234567890:android:1234567890123456").setApiKey("A"+"x".repeat(38)).setDatabaseUrl("https://demo-higi.firebaseio.com").build()
+                  val app=FirebaseApp.initializeApp(this,opts,"synthetic")
+                  val auth=FirebaseAuth.getInstance(app)
+                  auth.useEmulator("127.0.0.1",9099)
+                  val db=FirebaseDatabase.getInstance(app)
+                  db.useEmulator("127.0.0.1",9000)
+                  Thread{
+                    try{
+                      val cached=auth.currentUser!=null
+                      if(!cached){
+                        val tasks=(1..4).map{if(version==239)auth.signInAnonymously() else AuthRecovery240.signIn(auth)}
+                        val uids=tasks.map{waitFor(it).user!!.uid}
+                        Log.i("HigiTest","v=$version distinctIds="+uids.distinct().size)
+                        if(version==240)check(uids.distinct().size==1)
+                      }
+                      val uid=auth.currentUser!!.uid
+                      val ref=db.getReference("appPresence/$uid")
+                      val old=mapOf<String,Any?>("online" to false,"lastSeen" to System.currentTimeMillis())
+                      val full=old+mapOf("versionCode" to version+150,"versionName" to "0.15.$version")
+                      val disconnect=runCatching{waitFor(if(version==239)ref.onDisconnect().updateChildren(old) else AuthRecovery240.run(auth,uid,"disconnect"){ref.onDisconnect().setValue(full)})}
+                      Log.i("HigiTest","v=$version cached=$cached disconnect="+disconnect.isSuccess)
+                      if(version==240)disconnect.getOrThrow()
+                      waitFor(ref.updateChildren(full+("online" to true)))
+                      waitFor(db.getReference("rooms/fixture/meta").get())
+                      if(version==240){
+                        var count=0
+                        val retry=AuthRecovery240.run(auth,uid,"probe"){
+                          count++
+                          db.getReference(if(count==1)"rooms/fixture" else "rooms/fixture/meta").get()
+                        }
+                        waitFor(retry)
+                        check(count==2 && auth.currentUser!!.uid==uid)
+                      }
+                      Log.i("HigiTest","PASS v=$version cached=$cached")
+                    }catch(e:Throwable){Log.e("HigiTest","FAILED",e)}
+                  }.start()
+              }
+          }
+          END
+          gradle --no-daemon --max-workers=2 assembleDebug
+          cat > run.sh <<'END'
+          set -eu
+          adb reverse tcp:9099 tcp:9099
+          adb reverse tcp:9000 tcp:9000
+          adb install build/outputs/apk/debug/*apk
+          for v in 239 240; do
+            adb shell pm clear com.example.higisynthetic
+            for cached in false true; do
+              adb logcat -c
+              adb shell am start -S -n com.example.higisynthetic/com.example.hebrewcrossword.Probe --ei version "$v"
+              for i in $(seq 1 55); do
+                sleep 1
+                adb logcat -d -s HigiTest:I AndroidRuntime:E > check.log
+                if grep -Eq 'PASS v=|FAILED|FATAL EXCEPTION' check.log; then break; fi
+              done
+              cat check.log
+              grep -Fq "PASS v=$v cached=$cached" check.log
+            done
+          done
+          END
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-higi-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Compare cold anonymous sign-in and persisted identity on Android 13
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 33
+          arch: x86_64
+          disable-animations: true
+          script: ./node_modules/.bin/firebase emulators:exec --only auth,database --project demo-higi 'bash run.sh'
