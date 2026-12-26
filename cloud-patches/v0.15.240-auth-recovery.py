@@ -150,7 +150,7 @@ for p in base.glob('*.kt'):
                         "online" to false,"lastSeen" to ServerValue.TIMESTAMP,
                         "versionCode" to BuildConfig.VERSION_CODE,"versionName" to BuildConfig.VERSION_NAME)
                     AuthRecovery240.run(auth,uid,"presence.disconnect"){
-                        ref.onDisconnect().updateChildren(values)
+                        ref.onDisconnect().setValue(values)
                     }.addOnCompleteListener {
                         if(epoch==current && attached==uid && watcher===this){
                             AuthRecovery240.run(auth,uid,"presence.online"){
@@ -167,6 +167,11 @@ for p in base.glob('*.kt'):
             connection.addValueEventListener(listener)
         }
         DebugLog.i("AUTH240","startup cachedUser="+(auth.currentUser!=null))
+        auth.currentUser?.let { user ->
+            user.getIdToken(false).addOnCompleteListener { task ->
+                DebugLog.i("AUTH240","startup tokenAvailable="+(task.isSuccessful && !task.result.token.isNullOrBlank())+" anonymous="+user.isAnonymous+" sameUid="+(auth.currentUser?.uid==user.uid)+" error="+(task.exception?.javaClass?.simpleName?:"none"))
+            }
+        }
         auth.addAuthStateListener { a -> attach(a.currentUser?.uid) }
         if(auth.currentUser==null)auth.signInAnonymously()
     }
