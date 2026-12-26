@@ -1,0 +1,121 @@
+name: Verified Higi mandatory release
+on:
+  workflow_call:
+    inputs:
+      release: {required: true, type: string}
+      build: {required: true, type: string}
+      digest: {required: true, type: string}
+      mode: {required: true, type: string}
+permissions:
+  id-token: write
+  contents: read
+jobs:
+  policy:
+    if: github.repository == 'higicrossword/Higi-Releases' && github.ref == 'refs/heads/ops/remote-config' && github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    concurrency: higi-normal-release-publication
+    steps:
+      - name: Verify published APK and identity before updating policy
+        shell: bash
+        env:
+          RELEASE: ${{ inputs.release }}
+          BUILD: ${{ inputs.build }}
+          DIGEST: ${{ inputs.digest }}
+          MODE: ${{ inputs.mode }}
+        run: |
+          set -eu
+          python3 -I - <<'PYTHON'
+          import os,json,hashlib,sys,subprocess,pathlib,tempfile,urllib.parse,base64,copy,gzip,re
+          from urllib.request import Request,urlopen
+          def require(ok,msg):
+              if not ok:sys.exit(msg)
+          def api(url,body=None,headers=None):
+              h={'Content-Type':'application/json',**(headers or {})}
+              with urlopen(Request(url,data=None if body is None else json.dumps(body).encode(),headers=h),timeout=45) as f:
+                  return json.load(f)
+          env=os.environ
+          ver=env['RELEASE']
+          require(re.fullmatch(r'0[.]15[.][0-9]{3,4}',ver),'Bad version')
+          code=int(env['BUILD'])
+          require(390<=code<=2147483647,'Invalid version code')
+          TARGET=dict(minVersionCode=str(code),latestVersionCode=str(code),forceUpdate='true')
+          URL='https://firebaseremoteconfig.googleapis.com/v1/projects/higi-8b169/remoteConfig'
+          def latest():
+              r=api('https://api.github.com/repos/higicrossword/Higi-Releases/releases/latest')
+              require(r['tag_name']=='v'+ver and not r['prerelease'] and not r['draft'],'Not latest stable')
+              for name in ['Higi-latest.apk','Higi-'+ver+'.apk']:
+                  matches=[a for a in r['assets'] if a['name']==name and a['state']=='uploaded']
+                  require(len(matches)==1 and matches[0]['digest']=='sha256:'+env['DIGEST'],'Unexpected binary')
+          latest()
+          with tempfile.TemporaryDirectory() as folder:
+              apk=pathlib.Path(folder)/'app.apk'
+              with urlopen('https://github.com/higicrossword/Higi-Releases/releases/latest/download/Higi-latest.apk',timeout=90) as f:
+                  apk.write_bytes(f.read(150000000))
+              require(hashlib.sha256(apk.read_bytes()).hexdigest()==env['DIGEST'],'APK hash mismatch')
+              sdk=pathlib.Path(env['ANDROID_HOME'])/'build-tools'
+              tools=sorted(p for p in sdk.iterdir() if (p/'apksigner').exists() and (p/'aapt').exists())[-1]
+              cert=subprocess.check_output([tools/'apksigner','verify','--print-certs',apk],text=True)
+              require(re.findall(r'certificate SHA-256 digest: ([a-f0-9]+)',cert)==['3d3045b10214de7fdc3f08c254a3475d95fa2294cd8fcfa5afcb768f46735599'],'Signer mismatch')
+              info=subprocess.check_output([tools/'aapt','dump','badging',apk],text=True)
+              require(f"package: name='com.example.hebrewcrossword' versionCode='{code}' versionName='{ver}'" in info,'Wrong package or version')
+          print('Verified latest signed APK',ver,code)
+          aud='//iam.googleapis.com/projects/568171802572/locations/global/workloadIdentityPools/higi-release-pool/providers/github-higi'
+          oidc=api(env['ACTIONS_ID_TOKEN_REQUEST_URL']+'&audience='+urllib.parse.quote('https:'+aud,safe=''),headers={'Authorization':'Bearer '+env['ACTIONS_ID_TOKEN_REQUEST_TOKEN']})['value']
+          claims=json.loads(base64.urlsafe_b64decode(oidc.split('.')[1]+'==='))
+          require(claims['repository_id']=='1376018131' and claims['repository_owner_id']=='330939207' and claims['ref']=='refs/heads/ops/remote-config' and claims['event_name']=='push','Unexpected claims')
+          print('Verified GitHub deployment identity',claims['job_workflow_sha'],claims['workflow_ref'])
+          if env['MODE']=='probe':sys.exit(0)
+          require(env['MODE']=='publish','Unknown mode')
+          sts=api('https://sts.googleapis.com/v1/token',dict(audience=aud,grantType='urn:ietf:params:oauth:grant-type:token-exchange',requestedTokenType='urn:ietf:params:oauth:token-type:access_token',scope='https://www.googleapis.com/auth/cloud-platform',subjectTokenType='urn:ietf:params:oauth:token-type:jwt',subjectToken=oidc))['access_token']
+          token=api('https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/higi-rc-release@higi-8b169.iam.gserviceaccount.com:generateAccessToken',{'scope':['https://www.googleapis.com/auth/firebase.remoteconfig'],'lifetime':'600s'},{'Authorization':'Bearer '+sts})['accessToken']
+          def params(doc):
+              groups=[doc]+list(doc.get('parameterGroups',{}).values())
+              result={}
+              for key in TARGET:
+                  found=[g['parameters'][key] for g in groups if key in g.get('parameters',{})]
+                  if len(found)!=1 or found[0].get('conditionalValues') or 'value' not in found[0].get('defaultValue',{}):
+                      raise RuntimeError('Missing, ambiguous or conditional parameter: '+key)
+                  result[key]=found[0]['defaultValue']
+              return result
+
+          def values(doc):
+              return {k:v['value'] for k,v in params(doc).items()}
+
+          def prepare(doc):
+              updated=copy.deepcopy(doc)
+              current=values(updated)
+              for key,d in params(updated).items():
+                  if key!='forceUpdate' and int(current[key])>code:
+                      raise RuntimeError('A newer release policy is already active.')
+                  d['value']=TARGET[key]
+              updated.pop('version',None)
+              return updated
+
+          def request(token,doc=None,tag=None,validate=False):
+              headers={'Authorization':'Bearer '+token,'Accept-Encoding':'gzip'}
+              payload=None
+              if doc is not None:
+                  if not tag or tag=='*': raise RuntimeError('Missing ETag')
+                  headers.update({'If-Match':tag,'Content-Type':'application/json; charset=utf-8'})
+                  payload=json.dumps(doc,ensure_ascii=False).encode()
+              url=URL+('?validateOnly=true' if validate else '')
+              with urlopen(Request(url,data=payload,headers=headers,method='GET' if doc is None else 'PUT'),timeout=45) as f:
+                  data=f.read()
+                  if f.headers.get('Content-Encoding')=='gzip': data=gzip.decompress(data)
+                  return json.loads(data or b'{}'), f.headers.get('ETag')
+
+
+          doc,tag=request(token)
+          before=doc.get('version',{}).get('versionNumber')
+          require(before,'Cannot identify rollback version')
+          print('Remote Config rollback version',before,'previous policy',values(doc))
+          if values(doc)!=TARGET:
+              proposed=prepare(doc)
+              request(token,proposed,tag,True)
+              latest()
+              request(token,proposed,tag)
+          live,_=request(token)
+          require(values(live)==TARGET,'Post-publish mismatch')
+          print('Verified Remote Config version',live['version']['versionNumber'],values(live))
+          PYTHON
