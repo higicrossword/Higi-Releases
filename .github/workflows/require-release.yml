@@ -1,0 +1,16 @@
+name: Higi release policy
+on:
+  push:
+    branches: ['ops/remote-config']
+    paths: ['.github/workflows/require-release.yml']
+permissions:
+  id-token: write
+  contents: read
+jobs:
+  apply:
+    uses: higicrossword/Higi-Releases/.github/workflows/rc-verified.yml@e0935e0b11376c6cc7958c382aa689a2000b6112
+    with:
+      mode: 'probe'
+      release: '0.15.240'
+      build: '390'
+      digest: 'dbd32b56a8bc404665876af80a56b1a8567fc650d911cf27170ab16e5e503858'
