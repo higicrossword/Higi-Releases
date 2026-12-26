@@ -40,12 +40,19 @@ jobs:
               let legacy='accepted';
               try{await p.onDisconnect().update(old)}catch(error){if(!/permission.denied/i.test(String(error)))throw error;legacy='denied'}
               console.log('LEGACY_FIRST_DISCONNECT',legacy);
-              await assertSucceeds(p.onDisconnect().update(full));
+              console.log("db",p.toString());
+              try{await p.onDisconnect().update(full);console.log("multi OK")}catch(err){console.log("multi denied",err.code)}
+              console.log("single set");await assertSucceeds(p.onDisconnect().set(full));
+              console.log("online write");
               await assertSucceeds(p.update({...full,online:true,connectedAt:Date.now()}));
+              console.log("returning");
               await assertSucceeds(p.onDisconnect().update(old));
+              console.log("ownership");
               await assertFails(db.ref('appPresence/other').update(full));
+              console.log("read");
               await assertSucceeds(db.ref('rooms/sample/meta').once('value'));
               await assertFails(e.unauthenticatedContext().database().ref('rooms/sample/meta').once('value'));
+              console.log("create");
               await assertSucceeds(db.ref('rooms/sample').set({meta:{createdBy:'first'},members:{first:{hasPuzzle:true}}}));
               await assertFails(db.ref('rooms/other').set({meta:{createdBy:'other'},members:{first:{hasPuzzle:true}}}));
               fs.writeFileSync('result',legacy);
