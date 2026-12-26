@@ -1,0 +1,14 @@
+{
+  "channel": "normal",
+  "version": "0.15.240",
+  "versionCode": 390,
+  "packageName": "com.example.hebrewcrossword",
+  "distributionOnly": true,
+  "sourceBuildCommit": "973b5808c271c1e1d13bfe72a3736a171022855e",
+  "sourceBuildRun": 51970789760,
+  "artifactId": 17920783656,
+  "artifactSha256": "2d8fc792b576301610f0dec5849520e3541aaea816aea9714b4e3651f109ea34",
+  "signerSha256": "3d3045b10214de7fdc3f08c254a3475d95fa2294cd8fcfa5afcb768f46735599",
+  "previousNormal": "v0.15.239",
+  "notes": "Coordinate first-time anonymous sign-in, register presence with all required fields, and retry denied room operations once with a refreshed token for the same user. Add diagnostic events for sign-in, presence, room creation and joining. Required update target: build 390."
+}
