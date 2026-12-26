@@ -31,7 +31,10 @@ internal object AuthRecovery240 {
         denied && attempt==0 && expected.isNotBlank() && current==expected
     private fun detail(e:Exception?)= (e?.javaClass?.simpleName?:"none")+" code="+
         ((e as? FirebaseAuthException)?.errorCode ?: if(denied(e))"PERMISSION_DENIED" else "other")
-    private fun denied(e:Exception?)=e is DatabaseException && e.message?.contains("permission denied",true)==true
+    private fun denied(e:Exception?)=e!=null && (
+        (e is DatabaseException && e.message?.contains("permission denied",true)==true) ||
+        e.message?.trim()?.equals("Permission denied",true)==true
+    )
     fun signIn(auth:FirebaseAuth):Task<AuthResult> = login.get {
         if(auth.currentUser!=null) Tasks.forException<AuthResult>(IllegalStateException("Identity changed during sign-in"))
         else {
