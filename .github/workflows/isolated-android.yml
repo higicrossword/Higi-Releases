@@ -183,8 +183,12 @@ jobs:
                       val disconnect=runCatching{waitFor(if(version==239)ref.onDisconnect().updateChildren(old) else AuthRecovery240.run(auth,uid,"disconnect"){ref.onDisconnect().setValue(full)})}
                       Log.i("HigiTest","v=$version cached=$cached disconnect="+disconnect.isSuccess)
                       if(version==240)disconnect.getOrThrow()
-                      waitFor(ref.updateChildren(full+("online" to true)))
-                      waitFor(db.getReference("rooms/fixture/meta").get())
+                      val presenceOk=runCatching{waitFor(ref.updateChildren(full+("online" to true)))}
+                      Log.i("HigiTest","v=$version cached=$cached presence="+presenceOk.isSuccess)
+                      if(version==240)presenceOk.getOrThrow()
+                      val preview=runCatching{waitFor(db.getReference("rooms/fixture/meta").get())}
+                      Log.i("HigiTest","v=$version cached=$cached preview="+preview.isSuccess)
+                      if(version==240)preview.getOrThrow()
                       if(version==240){
                         var count=0
                         val retry=AuthRecovery240.run(auth,uid,"probe"){
