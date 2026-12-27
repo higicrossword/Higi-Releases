@@ -1,0 +1,46 @@
+name: Higi isolated Kotlin series prompt checks
+on:
+  push:
+    branches: ['qa/v240-series-prompts']
+    paths: ['cloud-patches/v240-series-prompts.py', '.github/workflows/series-prompt-test.yml']
+permissions:
+  contents: read
+jobs:
+  kotlin:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: cloud-patches/v240-series-prompts.py
+          sparse-checkout-cone-mode: false
+      - name: Compile the standalone policy and run its tests using runner tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import ast,pathlib
+          src=pathlib.Path('cloud-patches/v240-series-prompts.py').read_text()
+          values=[n.value for n in ast.parse(src).body if isinstance(n,ast.Assign) and isinstance(n.targets[0],ast.Subscript) and isinstance(n.value,ast.Constant)]
+          policy,tests=[n.value for n in values if str(n.value).startswith('package com.example.hebrewcrossword')]
+          pathlib.Path('SeriesPrompt.kt').write_text(policy)
+          tests=tests.replace('import org.junit.Assert.*','').replace('import org.junit.Test','').replace('@Test ','')
+          tests+="""
+          private fun assertEquals(expected:Any?,actual:Any?)=check(expected==actual)
+          private fun assertTrue(ok:Boolean)=check(ok)
+          fun main(){ SeriesPromptTest().apply { isolation(); providerContracts() } }
+          """
+          pathlib.Path('SeriesPromptTest.kt').write_text(tests)
+          PY
+          mkdir out
+          if command -v kotlinc >/dev/null; then
+            kotlinc SeriesPrompt*.kt -include-runtime -d out/qa.jar
+            java -jar out/qa.jar
+          else
+            lib="$(dirname "$(readlink -f "$(command -v gradle)")")/../lib"
+            ls "$lib"/kotlin-compiler-embeddable*.jar
+            stdlib="$(find "$lib" -maxdepth 1 -name 'kotlin-stdlib-[0-9]*.jar' -print -quit)"
+            java -cp "$lib/*" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler -no-stdlib -no-reflect -classpath "$stdlib" -d out SeriesPrompt*.kt
+            java -cp "out:$stdlib" com.example.hebrewcrossword.SeriesPromptTestKt
+          fi
