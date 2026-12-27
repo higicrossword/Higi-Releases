@@ -22,10 +22,10 @@ enum class SeriesPrompt(val revision:String) {
             val source=key.orEmpty()
             val label=title.orEmpty()
             val id=if(source.isNotBlank()) source.substringBefore(':')
-                else if(OcrMaarivOdedLayoutV216.exactSeries("",label))
-                    OcrMaarivOdedLayoutV216.SERIES_ID else null
+                else if("מעריב" in label && "עודד" in label && "רוזן" in label && "אורח" !in label)
+                    "MAARIV_ODED_ROZEN" else null
             return when(id) {
-                OcrMaarivOdedLayoutV216.SERIES_ID -> MAARIV
+                "MAARIV_ODED_ROZEN" -> MAARIV
                 else -> DEFAULT
             }
         }
@@ -35,7 +35,7 @@ enum class SeriesPrompt(val revision:String) {
     fun workerContext(prior:String):String {
         if(this==DEFAULT)return prior
         val hint="Maariv: length starts at the LEFT curved edge of each printed tuple. Scan toward its RIGHT edge. Ignore comma spacing. Join wrapped tuples only within the same clue."
-        return if(prior.isBlank()) hint else hint+" "+prior.take(199-hint.length)
+        return if(prior.isBlank()) hint else "Maariv: read length from LEFT edge to RIGHT, ignoring comma spaces. "+prior.take(130)
     }
 
     fun render(base:String):String {
@@ -108,6 +108,8 @@ class SeriesPromptTest {
         val b=p.render("lengths_right_to_left printed_lengths")
         assertTrue("הימני" in b && "השמאלי" in b && "numbers_left_to_right" !in b)
         assertTrue(p.workerContext("").startsWith("Maariv:"))
+        assertTrue(p.workerContext("prior").endsWith("prior"))
+        assertEquals(SeriesPrompt.DEFAULT,SeriesPrompt.resolve("MAARIV_GUEST:20261225",null))
         assertTrue(p.workerContext("X".repeat(200)).length<=200)
     }
 }
