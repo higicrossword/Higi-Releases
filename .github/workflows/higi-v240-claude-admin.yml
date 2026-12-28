@@ -1,4 +1,4 @@
-name: Higi 0.15.240 - Claude QA3 Maariv order DRY only
+name: Higi 0.15.240 - Claude QA4 gallery DRY only
 on:
   push:
     branches: ['qa/v240-claude-admin']
@@ -844,13 +844,14 @@ jobs:
           python cloud-patches/v240-claude-admin.py "$HIGI_ROOT"
           python cloud-patches/v240-claude-trace.py "$HIGI_ROOT"
           python cloud-patches/v240-claude-order.py "$HIGI_ROOT"
+          python cloud-patches/v240-claude-gallery.py "$HIGI_ROOT"
           cd "$HIGI_ROOT"
           python - <<'PY'
           from pathlib import Path
           p=Path('app/build.gradle.kts')
           t=p.read_text()
           assert t.count('versionName = "0.15.240"')==1 and 'versionCode = 390' in t
-          p.write_text(t.replace('versionName = "0.15.240"','versionName = "0.15.240-claude-qa3"'))
+          p.write_text(t.replace('versionName = "0.15.240"','versionName = "0.15.240-claude-qa4"'))
           PY
       - name: Compile DRY and run Claude, series and time budget tests
         shell: bash
@@ -898,12 +899,12 @@ jobs:
           # the distribution APK with the independently verified original key.
           "$signer" verify --print-certs "$apk" > "$RUNNER_TEMP/gradle-signature.txt"
           grep -Ei 'certificate SHA-(1|256) digest:' "$RUNNER_TEMP/gradle-signature.txt" || true
-          signed="$RUNNER_TEMP/Higi-0.15.240-claude-qa3.apk"
+          signed="$RUNNER_TEMP/Higi-0.15.240-claude-qa4.apk"
           "$signer" sign --ks "$RUNNER_TEMP/higi-original-signing.keystore" \
             --ks-key-alias androiddebugkey --ks-pass pass:android --key-pass pass:android \
             --out "$signed" "$apk"
           "$aapt" dump badging "$signed" > "$RUNNER_TEMP/normal-badging.txt"
-          grep -F "package: name='com.example.hebrewcrossword' versionCode='390' versionName='0.15.240-claude-qa3'" "$RUNNER_TEMP/normal-badging.txt"
+          grep -F "package: name='com.example.hebrewcrossword' versionCode='390' versionName='0.15.240-claude-qa4'" "$RUNNER_TEMP/normal-badging.txt"
           "$aapt" dump permissions "$signed" > "$RUNNER_TEMP/normal-permissions.txt"
           grep -F 'android.permission.INTERNET' "$RUNNER_TEMP/normal-permissions.txt"
           "$signer" verify --verbose --print-certs "$signed" > "$RUNNER_TEMP/normal-signature.txt" 2>&1
@@ -950,7 +951,7 @@ jobs:
           PEQcxQeHKymPAgHcsahFP4bTFgjYeQQjXZ3Gk8y4monp8cuxrHyldJqZgQ==
           -----END CERTIFICATE-----
           PEM
-          apk=Higi-0.15.240-claude-qa3.apk
+          apk=Higi-0.15.240-claude-qa4.apk
           sha256sum "$apk" | tee sealed/SHA256SUMS.txt
           openssl cms -encrypt -binary -aes256 -in "$apk" -outform DER -out sealed/higi.p7m recipient.crt
           test -s sealed/higi.p7m
