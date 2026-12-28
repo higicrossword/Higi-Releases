@@ -1,4 +1,4 @@
-name: Higi 0.15.242 - Claude first encrypted candidate
+name: Higi 0.15.243 - Linked clues encrypted candidate
 on:
   push:
     branches: ['qa/v240-claude-admin']
@@ -936,23 +936,139 @@ jobs:
                   assertEquals(names[0],ProviderMenu.winner(OpenAiWorkerClient.CLAUDE_QA))
               }
           '''))
+          from pathlib import Path
+          src=Path('app/src/main/java/com/example/hebrewcrossword')
+          tests=Path('app/src/test/java/com/example/hebrewcrossword')
+          old=(src/'PartialClueReviewPolicy.kt').read_text()
+          (tests/'Before243.kt').write_text(old.replace('object PartialClueReviewPolicy','object Before243'))
+          def patch(name,anchor,body):
+           p=src/(name+'.kt')
+           s=p.read_text()
+           assert s.count(anchor)==1,anchor
+           p.write_text(s.replace(anchor,body))
+          anchor='    private fun keyOf(clue: Clue)'
+          patch('CompoundClues',anchor,r'''    /** Validate only fresh, unambiguous references to an enumerated primary.
+               * No dependency on the old library text or changes to the playing board. */
+              internal fun validatedLinkedEntries(cw:Crossword, parsed:ClueParser.Parsed):Set<ClueEditorModel.Key> {
+                  val rows=linkedMapOf<ClueEditorModel.Key,String>()
+                  for(dir in Direction.values()){
+                      val map=if(dir==Direction.HORIZONTAL)parsed.horizontal else parsed.vertical
+                      val expected=cw.startNumbers(dir)
+                      for((n,text) in map)if(n in expected && text.isNotBlank() && !GalleryRecoveryPolicy.isPlaceholder(text))
+                          rows[ClueEditorModel.Key(n,dir)]=ClueParser.cleanClueText(text)
+                  }
+                  val links=linkedMapOf<ClueEditorModel.Key,MutableSet<ClueEditorModel.Key>>()
+                  for((key,text) in rows){
+                      val ref=refRegex.matchEntire(ClueDisplay.visibleText(text).trim())?:continue
+                      val n=ref.groupValues[1].toIntOrNull()?:continue
+                      val dir=direction(ref.groupValues[2])
+                      val primary=if(dir!=null)ClueEditorModel.Key(n,dir) else
+                          rows.keys.singleOrNull{it.number==n && !isReferenceOnly(rows.getValue(it))}?:continue
+                      val main=rows[primary]?:continue
+                      if(primary==key || isReferenceOnly(main))continue
+                      links.getOrPut(primary){linkedSetOf()}.add(key)
+                  }
+                  val accepted=mutableSetOf<ClueEditorModel.Key>()
+                  for((primary,refs) in links){
+                      val text=rows.getValue(primary)
+                      val printed=AnswerLengths.last(text)?.total?:continue
+                      val visible=ClueDisplay.visibleText(text)
+                      val declared=inlineRefRegex.findAll(visible).map{it.groupValues[1].toInt() to it.groupValues[2]}.toMutableList()
+                      printedJointRegex.find(visible)?.let { joint ->
+                          val pair=listOf(joint.groupValues[1].toInt(),joint.groupValues[2].toInt())
+                          if(primary.number in pair)for(n in pair)if(n!=primary.number)declared.add(n to joint.groupValues[3])
+                      }
+                      if(declared.any { (n,label) -> refs.none{it.number==n && it.direction==direction(label)} })continue
+                      val members=refs+primary
+                      val sizes=members.mapNotNull{cw.wordLengthForNumber(it.number,it.direction)}
+                      if(sizes.size==members.size && sizes.sum()==printed)accepted.addAll(members)
+                  }
+                  return accepted
+              }
+          
+          '''+anchor)
+          patch('PartialClueReviewPolicy','        val missing=mutableListOf','        val linked=CompoundClues.validatedLinkedEntries(cw,parsed)\n        val missing=mutableListOf')
+          patch('PartialClueReviewPolicy','                else {\n                    val enumerated','                else if(key !in linked){\n                    val enumerated')
+          patch('GridConsistency','        var checked=0;var bad=0','        val linked=CompoundClues.validatedLinkedEntries(cw,parsed)\n        var checked=0;var bad=0')
+          patch('GridConsistency','                if(printed!=actual)bad++','                if(printed!=actual && ClueEditorModel.Key(number,direction) !in linked)bad++')
+          patch('DecodeValidation','        val missingLengths = buildList {','        val linked=CompoundClues.validatedLinkedEntries(crossword,parsed)\n        val missingLengths = buildList {')
+          for label,d in [('horizontal','HORIZONTAL'),('vertical','VERTICAL')]:
+           patch('DecodeValidation','parsed.'+label+'.filterValues { !ClueAnnotationSemantics.hasRequiredLength(it) }','parsed.'+label+'.filter { (n,t) -> !ClueAnnotationSemantics.hasRequiredLength(t) && ClueEditorModel.Key(n,Direction.'+d+') !in linked }')
+          (tests/'LinkedReview243Test.kt').write_text(r'''package com.example.hebrewcrossword
+          import org.junit.Test
+          import org.junit.Assert.*
+          
+          class LinkedReview243Test {
+              private val h=Direction.HORIZONTAL
+              private val v=Direction.VERTICAL
+              private val rows=listOf(".....#.....",".#.#.#.#.#.",".....#.....",".#.#.###.#.","..#.......#",".#.#.#.#.#.","#.......#..",".#.###.#.#.",".....#.....",".#.#.#.#.#.",".....#.....")
+              private val cw=Crossword(11,11,rows.map{line->line.map{Cell(blocked=it=='#')}.toMutableList()}.toMutableList()).also{it.assignNumbers()}
+              private fun clues(dir:Direction)=cw.startNumbers(dir).associateWith{"דוגמה ("+cw.wordLengthForNumber(it,dir)+")"}
+              private fun sample()=ClueParser.Parsed(clues(h)+mapOf(11 to "עם ״14 מאוזן״ דוגמה (4)",14 to "ראו ״11 מאוזן״"),clues(v),emptySet(),emptySet())
+              @Test fun reproduce2243(){
+                  val p=sample()
+                  assertEquals(2,cw.wordLengthForNumber(11,h))
+                  assertEquals(2,cw.wordLengthForNumber(14,h))
+                  assertEquals(24,p.horizontal.size+p.vertical.size)
+                  val old=Before243.fillForAdminCanonical(cw,p,null)!!
+                  assertEquals(setOf(11,14),old.horizontal.filterValues{GalleryRecoveryPolicy.isPlaceholder(it)}.keys)
+                  DecodeValidation.requireValid(cw,p)
+                  assertEquals(0,GridConsistency.checkEnumerations(cw,p).mismatches)
+                  assertNull(PartialClueReviewPolicy.fillForAdminCanonical(cw,p,null))
+                  assertNull(PartialClueReviewPolicy.fillForLocalReview(cw,p,null))
+                  ClueParser.applyParsed(p,cw)
+                  assertEquals(4,CompoundClues.expectedLength(cw,ClueEditorModel.Key(11,h)))
+                  assertEquals(p.horizontal[14],cw.clues.single{it.number==14 && it.direction==h}.text)
+              }
+              @Test fun otherMissingSlotOnly(){
+                  val p=sample().let{it.copy(horizontal=it.horizontal-1)}
+                  val fixed=PartialClueReviewPolicy.fillForAdminCanonical(cw,p,null)!!
+                  assertEquals(setOf(1),fixed.horizontal.filterValues{GalleryRecoveryPolicy.isPlaceholder(it)}.keys)
+                  assertEquals(p.horizontal,fixed.horizontal-1)
+              }
+              @Test fun mixedDirectionsAndThreeEntries(){
+                  val p=ClueParser.Parsed(clues(h)+mapOf(11 to "(עם 14 מאוזן ועם 1 מאונך) דוגמה (4,2,2)",14 to "ראה 11 מאוזן"),clues(v)+(1 to "ר׳ 11 מאוזן"),emptySet(),emptySet())
+                  val len=4+cw.wordLengthForNumber(1,v)!!
+                  val q=p.copy(horizontal=p.horizontal+(11 to "(עם 14 מאוזן ועם 1 מאונך) דוגמה (4,"+(len-4)+")"))
+                  cw.clues.add(Clue(11,h,"ישן (2)"))
+                  assertEquals(3,CompoundClues.validatedLinkedEntries(cw,q).size)
+                  assertNull(PartialClueReviewPolicy.fillForAdminCanonical(cw,q,null))
+                  assertEquals("ישן (2)",cw.clues.single().text)
+              }
+              @Test fun badSumOrWrongReference(){
+                  val p=sample()
+                  for(change in listOf(11 to "עם 14 מאוזן דוגמה (5)",14 to "ראו 11 מאונך",14 to "ראו 99 מאוזן",14 to "ראו 14 מאוזן",11 to "עם 21 מאוזן דוגמה (4)")){
+                      val q=p.copy(horizontal=p.horizontal+change)
+                      assertTrue(CompoundClues.validatedLinkedEntries(cw,q).isEmpty())
+                      assertNotNull(PartialClueReviewPolicy.fillForAdminCanonical(cw,q,null))
+                      assertEquals(1,GridConsistency.checkEnumerations(cw,q).mismatches)
+                  }
+              }
+              @Test fun reverseOnlyAndUnrelatedBadLength(){
+                  val p=sample()
+                  val q=p.copy(horizontal=p.horizontal+mapOf(11 to "דוגמה (4)",14 to "ר' 11 מאוזן",1 to "טעות (70)"))
+                  assertEquals(1,GridConsistency.checkEnumerations(cw,q).mismatches)
+                  assertEquals(setOf(1),PartialClueReviewPolicy.fillForLocalReview(cw,q,null)!!.horizontal.filterValues{GalleryRecoveryPolicy.isPlaceholder(it)}.keys)
+              }
+          }
+          ''')
           p=Path('app/build.gradle.kts')
           t=p.read_text()
           assert t.count('versionName = "0.15.240"')==1 and 'versionCode = 390' in t
-          p.write_text(t.replace('versionName = "0.15.240"','versionName = "0.15.242"').replace("versionCode = 390","versionCode = 392"))
+          p.write_text(t.replace('versionName = "0.15.240"','versionName = "0.15.243"').replace("versionCode = 390","versionCode = 393"))
           PY
       - name: Compile regular build and run Claude, series and time budget tests
         shell: bash
         run: |
           set -euo pipefail
           cd "$HIGI_ROOT"
-          gradle --no-daemon --max-workers=2 -PhigiDryBuild=false :app:assembleDebug :app:testDebugUnitTest --tests '*.ClaudeQaTest' --tests '*.SeriesPromptTest' --tests '*.AdminAiTimeBudgetV218JUnitTest'
+          gradle --no-daemon --max-workers=2 -PhigiDryBuild=false :app:assembleDebug :app:testDebugUnitTest --tests '*.LinkedReview243Test' --tests '*.ClaudeQaTest' --tests '*.SeriesPromptTest' --tests '*.AdminAiTimeBudgetV218JUnitTest'
           grep -Eq 'HIGI_DRY_BUILD[[:space:]]*=[[:space:]]*false' app/build/generated/source/buildConfig/debug/com/example/hebrewcrossword/BuildConfig.java
           python - <<'PY'
           from pathlib import Path
           import xml.etree.ElementTree as ET
           suites=[ET.parse(f).getroot() for f in Path('app/build/test-results/testDebugUnitTest').glob('TEST-*.xml')]
-          for name in ['ClaudeQaTest','SeriesPromptTest','AdminAiTimeBudgetV218JUnitTest']:
+          for name in ['LinkedReview243Test','ClaudeQaTest','SeriesPromptTest','AdminAiTimeBudgetV218JUnitTest']:
               suite,=[s for s in suites if s.get('name','').endswith('.'+name)]
               assert int(suite.get('tests')) >= (11 if name=='ClaudeQaTest' else 1) and not any(int(suite.get(k,'0')) for k in ('skipped','failures','errors'))
               print(name,suite.get('tests'),'passed')
@@ -987,12 +1103,12 @@ jobs:
           # the distribution APK with the independently verified original key.
           "$signer" verify --print-certs "$apk" > "$RUNNER_TEMP/gradle-signature.txt"
           grep -Ei 'certificate SHA-(1|256) digest:' "$RUNNER_TEMP/gradle-signature.txt" || true
-          signed="$RUNNER_TEMP/Higi-0.15.242.apk"
+          signed="$RUNNER_TEMP/Higi-0.15.243.apk"
           "$signer" sign --ks "$RUNNER_TEMP/higi-original-signing.keystore" \
             --ks-key-alias androiddebugkey --ks-pass pass:android --key-pass pass:android \
             --out "$signed" "$apk"
           "$aapt" dump badging "$signed" > "$RUNNER_TEMP/normal-badging.txt"
-          grep -F "package: name='com.example.hebrewcrossword' versionCode='392' versionName='0.15.242'" "$RUNNER_TEMP/normal-badging.txt"
+          grep -F "package: name='com.example.hebrewcrossword' versionCode='393' versionName='0.15.243'" "$RUNNER_TEMP/normal-badging.txt"
           "$aapt" dump permissions "$signed" > "$RUNNER_TEMP/normal-permissions.txt"
           grep -F 'android.permission.INTERNET' "$RUNNER_TEMP/normal-permissions.txt"
           "$signer" verify --verbose --print-certs "$signed" > "$RUNNER_TEMP/normal-signature.txt" 2>&1
@@ -1039,7 +1155,7 @@ jobs:
           PEQcxQeHKymPAgHcsahFP4bTFgjYeQQjXZ3Gk8y4monp8cuxrHyldJqZgQ==
           -----END CERTIFICATE-----
           PEM
-          apk=Higi-0.15.242.apk
+          apk=Higi-0.15.243.apk
           sha256sum "$apk" | tee sealed/SHA256SUMS.txt
           openssl cms -encrypt -binary -aes256 -in "$apk" -outform DER -out sealed/higi.p7m recipient.crt
           test -s sealed/higi.p7m
@@ -1047,7 +1163,7 @@ jobs:
       - name: Keep encrypted candidate output only
         uses: actions/upload-artifact@v4
         with:
-          name: Higi-242-sealed
+          name: Higi-243-sealed
           path: ${{ runner.temp }}/sealed/
           compression-level: 0
           if-no-files-found: error
