@@ -1,4 +1,4 @@
-name: Higi 0.15.248 - Isolated clean review encrypted candidate
+name: Higi 0.15.249 - Isolated clean review encrypted candidate
 on:
   push:
     branches: ['qa/v240-claude-admin']
@@ -1450,26 +1450,89 @@ jobs:
               }
           }
           ''')
+          p=src/'AdminLibraryRedecodeRunner.kt'
+          s=p.read_text()
+          s=s.replace('val reviewId:String?=null','val reviewId:String?=null,val pending:Int?=null,val microCost:Long?=null')
+          s=s.replace('review==null','!isolated').replace('review!=null','isolated')
+          s=s.replace('review:CleanReviewStore?):Outcome {','review:CleanReviewStore?,logOnly:Boolean=false):Outcome {\n        val isolated=review!=null || logOnly')
+          s=s.replace('    private fun process(','''    internal fun logOnly(context:Context,item:WeeklyCrosswordsFetcher.Item,stage:(String)->Unit):Outcome =
+                  process(context,null,item,AiDecodeMode.AUTO,AiRunOptions.DEFAULT,stage,null,logOnly=true)
+
+              private fun process(''')
+          s=s.replace('if(isolated){\n                stage("שומר עותק', '''if(logOnly){
+                          val u=recognized.aiUsage
+                          val price=SeriesSelection.microUsd(recognized.modelUsed,recognized.fallbackUsed,u)
+                          fun code(k:ClueEditorModel.Key)=(if(k.direction==Direction.HORIZONTAL)"H" else "V")+k.number
+                          val clues=cw.clues.associateBy{ClueEditorModel.Key(it.number,it.direction)}
+                          val missing=expected-safeGeometry.keys
+                          val blank=expected.filter{key->val text=clues[key]?.text; text.isNullOrBlank() || GalleryRecoveryPolicy.isPlaceholder(text)}
+                          val pending=(missing+blank).size
+                          val parts=cw.clues.mapNotNull{c->
+                              val a=cw.answerParts(c)
+                              if(a.size>1)code(ClueEditorModel.Key(c.number,c.direction))+"="+a.joinToString("+")+"@"+cw.separatorOffsets(c).joinToString(",") else null
+                          }
+                          val report="grid=${cw.rows}x${cw.cols} h=${recognized.parsed.horizontal.size} v=${recognized.parsed.vertical.size} "+
+                              "crops=${safeGeometry.size}/${expected.size} missing=${missing.map{code(it)}} placeholders=${blank.map{code(it)}} "+
+                              "pending=$pending parts=$parts fallback=${recognized.fallbackUsed} aiMs=${recognized.aiElapsedMs} "+
+                              "calls=${u?.calls} input=${u?.observedInputTokens} output=${u?.observedOutputTokens} canonical=false saved=false"
+                          return Outcome(true,report,recognized.providerUsed,recognized.modelUsed,pending=pending,microCost=price)
+                      }
+                      if(review!=null){
+                          stage("שומר עותק''')
+          assert s.index('if(logOnly){')<s.index('return Outcome(true,report')<s.index('review.save(')<s.index('CanonicalPuzzleCloud(context)')
+          assert s.count('!isolated && it.isNotBlank()')>=2
+          p.write_text(s)
+          p=src/'WeeklyCrosswordsFetcher.kt'
+          s=p.read_text()
+          s=s.replace('private fun fetchFavoritesOnce(seriesIds:Set<String>,days:Int,known:List<Item>):List<Item>{','''internal fun seriesWindow(id:String,offset:Int):List<Item>{
+                  require(offset>=0 && CrosswordCatalog.byId(id)!=null)
+                  return fetchFavoritesOnce(setOf(id),offset+23,emptyList(),offset)
+              }
+              private fun fetchFavoritesOnce(seriesIds:Set<String>,days:Int,known:List<Item>,batchOffset:Int?=null):List<Item>{''')
+          s=s.replace('val queries=favoriteListingUrls(seriesIds,days)','''val queries=favoriteListingUrls(seriesIds,days).map{q->
+                      if(batchOffset==null || batchOffset==0)q else {
+                          val boundary=GregorianCalendar().apply{add(Calendar.DAY_OF_YEAR,1-batchOffset)}
+                          val before=SimpleDateFormat("yyyy-MM-dd",Locale.US).format(boundary.time)
+                          q.copy(url=q.url.replace("search?q=","search?q=before%3A$before+"))
+                      }
+                  }''')
+          s=s.replace('rows.take(8).forEach{(title,url)->','rows.take(if(batchOffset==null)8 else 32).forEach{(title,url)->')
+          s=s.replace('val maxThreads=(seriesIds.size*8)','val maxThreads=if(batchOffset!=null)32 else (seriesIds.size*8)')
+          assert 'internal fun seriesWindow' in s and 'val queries=favoriteListingUrls(seriesIds,days).map' in s
+          p.write_text(s)
+          p=src/'AdminActivity.kt'
+          s=p.read_text()
+          s=s.replace('    private lateinit var sourceTestsButton:View','''    private val seriesBatch=SeriesBatch(this){role!=AdminAccess.Role.NONE}
+              private lateinit var sourceTestsButton:View''')
+          s=s.replace('        root.addView(sourceTestsButton,','''        val batchButton=UiKit.button(this,"בדיקת סדרה · 10 אחרונים",primary=true){seriesBatch.choose()}.apply{visibility=View.GONE}
+                  root.addView(batchButton,LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,dp(54)).apply{topMargin=dp(8)})
+                  root.addView(sourceTestsButton,''')
+          s=s.replace('sourceTestsButton.visibility=View.VISIBLE','sourceTestsButton.visibility=View.VISIBLE;batchButton.visibility=View.VISIBLE')
+          s=s.replace('        super.onDestroy()','        seriesBatch.close()\n        super.onDestroy()')
+          assert 'seriesBatch.choose()' in s and 'batchButton.visibility=View.VISIBLE' in s and 'seriesBatch.close()' in s
+          p.write_text(s)
+          (src/'SeriesBatch.kt').write_text('package com.example.hebrewcrossword\n\nimport android.view.View\nimport android.widget.TextView\nimport androidx.appcompat.app.AlertDialog\nimport androidx.appcompat.app.AppCompatActivity\nimport java.util.concurrent.atomic.AtomicBoolean\nimport java.util.Locale\n\ninternal object SeriesSelection {\n    fun latest(items:List<WeeklyCrosswordsFetcher.Item>,series:String,now:Long):List<WeeklyCrosswordsFetcher.Item>{\n        val today=CrosswordCatalog.issueKey(series,now)\n        return items.filter{it.dateMillis>0 && CrosswordCatalog.fromWeekly(it)?.id==series &&\n            CrosswordCatalog.issueKey(series,it.dateMillis)<=today &&\n            (it.imageUrl.startsWith("https://") || it.threadUrl.startsWith("https://"))}\n            .sortedByDescending{it.dateMillis}.distinctBy{CrosswordCatalog.issueKey(series,it.dateMillis)}.take(10)\n    }\n    fun microUsd(model:String,fallback:Boolean,u:AiDecodeUsage?):Long?{\n        if(u==null || fallback || model!="claude-sonnet-5-6" || u.calls!=1 || u.succeeded!=1 ||\n            u.sdkAttempts!=1 || !u.inputComplete || !u.outputComplete)return null\n        return u.observedInputTokens*2+u.observedOutputTokens*10\n    }\n}\n\ninternal class SeriesBatch(private val host:AppCompatActivity,private val admin:()->Boolean){\n    companion object { private val running=AtomicBoolean(false) }\n    private val stop=AtomicBoolean(false)\n    private val closed=AtomicBoolean(false)\n    private var dialog:AlertDialog?=null\n    fun close(){closed.set(true);stop.set(true);dialog?.dismiss();dialog=null}\n    private fun valid()=!closed.get() && !host.isDestroyed && !host.isFinishing && admin()\n    private fun ui(action:()->Unit){host.runOnUiThread{if(valid())action()}}\n    fun choose(){\n        if(!valid())return\n        if(running.get()){android.widget.Toast.makeText(host,"בדיקה קודמת עדיין מסתיימת",0).show();return}\n        val all=CrosswordCatalog.all\n        AlertDialog.Builder(host).setTitle("בדיקת סדרה · 10 אחרונים")\n            .setItems(all.map{it.title}.toTypedArray()){_,i->launch(all[i],null)}\n            .setNegativeButton("ביטול",null).show()\n    }\n    private fun launch(series:CrosswordCatalog.Series,selected:List<WeeklyCrosswordsFetcher.Item>?){\n        if(!valid() || !running.compareAndSet(false,true))return\n        stop.set(false)\n        val label=TextView(host).apply{\n            val p=(20*resources.displayMetrics.density).toInt()\n            setPadding(p,p,p,p);textSize=17f;textDirection=View.TEXT_DIRECTION_RTL\n            text=if(selected==null)"מחפש תשבצים בארכיון…" else "מתחיל בדיקה…"\n        }\n        val wait=AlertDialog.Builder(host).setTitle(series.title).setView(label).setCancelable(false)\n            .setNegativeButton("עצירה",null).show()\n        dialog=wait\n        wait.window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)\n        wait.getButton(-2).setOnClickListener{\n            stop.set(true);it.isEnabled=false;label.text="עוצר בסיום הפעולה הנוכחית…"\n        }\n        fun stage(msg:String)=ui{if(!stop.get())label.text=msg}\n        val app=host.applicationContext\n        val run=java.util.UUID.randomUUID().toString().take(8)\n        fun log(msg:String)=DebugLog.i("SERIES_QA","run=$run series=${series.id} $msg")\n        Thread({\n            var found=listOf<WeeklyCrosswordsFetcher.Item>()\n            var summary=""\n            try{\n                if(selected==null){\n                    val source=mutableListOf<WeeklyCrosswordsFetcher.Item>()\n                    for(start in 0 until 180 step 21){\n                        if(stop.get())break\n                        stage("מחפש בארכיון עד ${start+21} ימים אחורה…")\n                        source.addAll(WeeklyCrosswordsFetcher.seriesWindow(series.id,start))\n                        found=SeriesSelection.latest(source,series.id,System.currentTimeMillis())\n                        if(found.size==10)break\n                    }\n                    log("discovered=${found.size} stopped=${stop.get()}")\n                    if(found.isEmpty())summary="לא נמצאו תשבצים זמינים. בדוק את החיבור למקור."\n                }else{\n                    val results=mutableListOf<String>()\n                    var ok=0;var review=0;var priced=0;var cost=0L\n                    log("begin count=${selected.size} mode=auto logOnly=true")\n                    for((i,item) in selected.withIndex()){\n                        if(stop.get())break\n                        val key=CrosswordCatalog.issueKey(series.id,item.dateMillis)\n                        val title=WeeklyCrosswordsFetcher.displayTitle(item)\n                        val prefix="${i+1}/${selected.size} · $title"\n                        stage(prefix+"\\nמוריד מקור…")\n                        log("start index=${i+1} issue=$key title=$title")\n                        val t=android.os.SystemClock.elapsedRealtime()\n                        val out=try{\n                            AdminLibraryRedecodeRunner.logOnly(app,item){msg->stage(prefix+"\\n"+msg)}\n                        }catch(e:Exception){AdminLibraryRedecodeRunner.Outcome(false,e.javaClass.simpleName)}\n                        if(out.success){if(out.pending==0)ok++ else review++}\n                        out.microCost?.let{cost+=it;priced++}\n                        val result="issue=$key success=${out.success} elapsedMs=${android.os.SystemClock.elapsedRealtime()-t} "+\n                            "provider=${out.provider} model=${out.model} estimatedMicroUSD=${out.microCost} ${out.detail}"\n                        results.add(result)\n                        log("result $result")\n                    }\n                    val failed=results.size-ok-review\n                    results.forEach{log("recap $it")}\n                    log("end attempted=${results.size} complete=$ok review=$review failed=$failed stopped=${stop.get()} priced=$priced estimatedMicroUSD=$cost")\n                    summary=(if(stop.get())"הבדיקה נעצרה" else "הבדיקה הסתיימה")+"\\nנבדקו ${results.size} מתוך ${selected.size}\\nחיתוכים והגדרות מלאים $ok · לבדיקה $review · נכשלו $failed"+\n                        (if(priced>0)"\\nאומדן עבור $priced פענוחים בלבד · "+String.format(Locale.US,"%.3f USD",cost/1000000.0) else "")+\n                        "\\nהתוצאות נרשמו בלוג בלבד."\n                }\n            }catch(e:Exception){\n                log("error=${e.javaClass.simpleName}")\n                summary="הפעולה נכשלה. פרטים בלוג."\n                found=emptyList()\n            }finally{\n                running.set(false)\n                ui{\n                    wait.dismiss();dialog=null\n                    if(selected==null && stop.get())return@ui\n                    if(selected==null && found.isNotEmpty()){\n                        val dates=found.joinToString(" · "){java.text.SimpleDateFormat("dd/MM/yy",Locale.US).format(java.util.Date(it.dateMillis))}\n                        AlertDialog.Builder(host).setTitle(series.title+" · נמצאו "+found.size)\n                            .setMessage(dates+"\\n\\nפענוח אוטומטי בתשלום. אומדן לפי בדיקות קודמות כ־"+String.format(Locale.US,"%.2f USD",found.size*.0376275)+". העלות עשויה להשתנות לפי המקור והמודל.\\nיישמר לוג בלבד. השאר את המסך פתוח.")\n                            .setNegativeButton("ביטול",null).setPositiveButton("פענח ${found.size}"){_,_->launch(series,found)}.show()\n                    }else AlertDialog.Builder(host).setTitle(series.title).setMessage(summary)\n                        .setPositiveButton("סגור",null).setNeutralButton("שתף לוג"){_,_->DebugLog.share(host).onFailure{\n                            android.widget.Toast.makeText(host,"שיתוף הלוג נכשל",0).show()\n                        }}.show()\n                }\n            }\n        },"series-qa").start()\n    }\n}\n')
+          (tests/'SeriesBatchTest.kt').write_text('package com.example.hebrewcrossword\nimport org.junit.Assert.*\nimport org.junit.Test\nclass SeriesBatchTest {\n    private val now=1800000000000L\n    private val series="TARTEY_DEKEL"\n    private fun item(days:Int,title:String="תרתי משמע")=WeeklyCrosswordsFetcher.Item(title,now-days*86400000L,"https://example.org/t","https://example.org/i")\n    @Test fun newestTen(){\n        val x=SeriesSelection.latest((15 downTo 0).map{item(it)}+item(-1),series,now)\n        assertEquals((0..9).map{item(it)},x)\n    }\n    @Test fun onlyDistinctSeriesDates(){\n        val one=item(1)\n        assertEquals(listOf(one),SeriesSelection.latest(listOf(one,one.copy(imageUrl="https://example.org/alt"),item(0,"לאשה")),series,now))\n    }\n    @Test fun noLocalFiles(){\n        assertTrue(SeriesSelection.latest(listOf(item(1).copy(imageUrl="file:///local",threadUrl="")),series,now).isEmpty())\n    }\n    @Test fun noEstimateForUnknownOrFallback(){\n        val u=AiDecodeUsage(1,1,0,1,100L,7500L,1500L,0L,9000L,true,true,false,true)\n        val m="claude-sonnet-5-6"\n        assertEquals(30000L,SeriesSelection.microUsd(m,false,u)!!)\n        assertNull(SeriesSelection.microUsd(m,true,u))\n        assertNull(SeriesSelection.microUsd(m,false,u.copy(inputComplete=false)))\n        assertNull(SeriesSelection.microUsd("other",false,u))\n        assertNull(SeriesSelection.microUsd(m,false,null))\n    }\n}\n')
           for name in ['CleanReviewStore','CleanReviewDialog']:
            code=(src/(name+'.kt')).read_text()
            assert not any(word in code for word in ['CanonicalPuzzleCloud','CanonicalPuzzleIndex','ClueRegionStore','FirebaseDatabase','MainActivity','crossword-library'])
           p=Path('app/build.gradle.kts')
           t=p.read_text()
           assert t.count('versionName = "0.15.240"')==1 and 'versionCode = 390' in t
-          p.write_text(t.replace('versionName = "0.15.240"','versionName = "0.15.248"').replace("versionCode = 390","versionCode = 398"))
+          p.write_text(t.replace('versionName = "0.15.240"','versionName = "0.15.249"').replace("versionCode = 390","versionCode = 399"))
           PY
       - name: Compile regular build and run Claude, series and time budget tests
         shell: bash
         run: |
           set -euo pipefail
           cd "$HIGI_ROOT"
-          gradle --no-daemon --max-workers=2 -PhigiDryBuild=false :app:assembleDebug :app:testDebugUnitTest --tests '*.Shift247Test' --tests '*.Tartey245Test' --tests '*.Clean244Test' --tests '*.LinkedReview243Test' --tests '*.ClaudeQaTest' --tests '*.SeriesPromptTest' --tests '*.AdminAiTimeBudgetV218JUnitTest'
+          gradle --no-daemon --max-workers=2 -PhigiDryBuild=false :app:assembleDebug :app:testDebugUnitTest --tests '*.SeriesBatchTest' --tests '*.Shift247Test' --tests '*.Tartey245Test' --tests '*.Clean244Test' --tests '*.LinkedReview243Test' --tests '*.ClaudeQaTest' --tests '*.SeriesPromptTest' --tests '*.AdminAiTimeBudgetV218JUnitTest'
           grep -Eq 'HIGI_DRY_BUILD[[:space:]]*=[[:space:]]*false' app/build/generated/source/buildConfig/debug/com/example/hebrewcrossword/BuildConfig.java
           python - <<'PY'
           from pathlib import Path
           import xml.etree.ElementTree as ET
           suites=[ET.parse(f).getroot() for f in Path('app/build/test-results/testDebugUnitTest').glob('TEST-*.xml')]
-          for name in ['Shift247Test','Tartey245Test','Clean244Test','LinkedReview243Test','ClaudeQaTest','SeriesPromptTest','AdminAiTimeBudgetV218JUnitTest']:
+          for name in ['SeriesBatchTest','Shift247Test','Tartey245Test','Clean244Test','LinkedReview243Test','ClaudeQaTest','SeriesPromptTest','AdminAiTimeBudgetV218JUnitTest']:
               suite,=[s for s in suites if s.get('name','').endswith('.'+name)]
               assert int(suite.get('tests')) >= (11 if name=='ClaudeQaTest' else 1) and not any(int(suite.get(k,'0')) for k in ('skipped','failures','errors'))
               print(name,suite.get('tests'),'passed')
@@ -1504,12 +1567,12 @@ jobs:
           # the distribution APK with the independently verified original key.
           "$signer" verify --print-certs "$apk" > "$RUNNER_TEMP/gradle-signature.txt"
           grep -Ei 'certificate SHA-(1|256) digest:' "$RUNNER_TEMP/gradle-signature.txt" || true
-          signed="$RUNNER_TEMP/Higi-0.15.248.apk"
+          signed="$RUNNER_TEMP/Higi-0.15.249.apk"
           "$signer" sign --ks "$RUNNER_TEMP/higi-original-signing.keystore" \
             --ks-key-alias androiddebugkey --ks-pass pass:android --key-pass pass:android \
             --out "$signed" "$apk"
           "$aapt" dump badging "$signed" > "$RUNNER_TEMP/normal-badging.txt"
-          grep -F "package: name='com.example.hebrewcrossword' versionCode='398' versionName='0.15.248'" "$RUNNER_TEMP/normal-badging.txt"
+          grep -F "package: name='com.example.hebrewcrossword' versionCode='399' versionName='0.15.249'" "$RUNNER_TEMP/normal-badging.txt"
           "$aapt" dump permissions "$signed" > "$RUNNER_TEMP/normal-permissions.txt"
           grep -F 'android.permission.INTERNET' "$RUNNER_TEMP/normal-permissions.txt"
           "$signer" verify --verbose --print-certs "$signed" > "$RUNNER_TEMP/normal-signature.txt" 2>&1
@@ -1556,7 +1619,7 @@ jobs:
           /xLoS3FhbYQfedMTE5UFir3zkxa/IrzEaA==
           -----END CERTIFICATE-----
           PEM
-          apk=Higi-0.15.248.apk
+          apk=Higi-0.15.249.apk
           sha256sum "$apk" | tee sealed/SHA256SUMS.txt
           openssl cms -encrypt -binary -aes256 -in "$apk" -outform DER -out sealed/higi.p7m recipient.crt
           test -s sealed/higi.p7m
@@ -1564,7 +1627,7 @@ jobs:
       - name: Keep encrypted candidate output only
         uses: actions/upload-artifact@v4
         with:
-          name: Higi-248-sealed
+          name: Higi-249-sealed
           path: ${{ runner.temp }}/sealed/
           compression-level: 0
           if-no-files-found: error
