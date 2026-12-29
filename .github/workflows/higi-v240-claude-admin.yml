@@ -1,4 +1,4 @@
-name: Higi 0.15.243 - Linked clues encrypted candidate
+name: Higi 0.15.244 - Isolated clean review encrypted candidate
 on:
   push:
     branches: ['qa/v240-claude-admin']
@@ -1052,23 +1052,367 @@ jobs:
               }
           }
           ''')
+          from pathlib import Path
+          src=Path('app/src/main/java/com/example/hebrewcrossword')
+          tests=Path('app/src/test/java/com/example/hebrewcrossword')
+          def patch(name,*pairs):
+           p=src/(name+'.kt')
+           s=p.read_text()
+           for old,new in pairs:
+            assert s.count(old)==1,old
+            s=s.replace(old,new)
+           p.write_text(s)
+          patch('AdminPuzzleMenu',('        Action(5,','        Action(11,"פענוח נקי לבדיקה"),\n        Action(5,'))
+          p=src/'AdminLibraryRedecodeRunner.kt'
+          s=p.read_text()
+          s=s.replace('val canonicalUpdated:Boolean=false','val canonicalUpdated:Boolean=false,\n        val reviewId:String?=null')
+          s=s.replace('        if(!entry.readable)', '''        return process(context,entry,weeklyItem,mode,options,stage,null)
+              }
+          
+              internal fun clean(context:Context,entry:PuzzleLibrary.Entry?,item:WeeklyCrosswordsFetcher.Item,
+                  mode:AiDecodeMode,options:AiRunOptions,store:CleanReviewStore,stage:(String)->Unit):Outcome =
+                  process(context,entry,item,mode,options,stage,store)
+          
+              private fun process(context:Context,entry:PuzzleLibrary.Entry?,weeklyItem:WeeklyCrosswordsFetcher.Item?,
+                  mode:AiDecodeMode,options:AiRunOptions,stage:(String)->Unit,review:CleanReviewStore?):Outcome {
+                  if(review==null && entry?.readable!=true)''')
+          s=s.replace('val original=library.load(entry.id)?:return','val saved=entry?.let{library.load(it.id)}\n        if(review==null && saved==null)return')
+          s=s.replace('val storedIssue=index.issueKey(original.id)','val storedIssue=saved?.let{index.issueKey(it.id)}\n        val baseTitle=saved?.title?:weeklyItem?.title?:return Outcome(false,"חסר מקור")')
+          s=s.replace('original.title','baseTitle').replace('index.sourceThreadUrl(original.id)','saved?.let{index.sourceThreadUrl(it.id)}.orEmpty()').replace('index.sourceImageUrl(original.id)','saved?.let{index.sourceImageUrl(it.id)}.orEmpty()')
+          s=s.replace('DebugLog.compactId(entry.id)','DebugLog.compactId(entry?.id.orEmpty())')
+          a=s.index('            val gridChanged=')
+          b=s.index('            stage("קורא הגדרות')
+          provisional=s[s.index('            val provisional=',a):b]
+          s=s[:a]+'''            val gridChanged=saved==null || AnswerChecking.signature(detected)!=AnswerChecking.signature(saved.crossword)
+                      val existing=if(review==null)PuzzleRecordCodec.decode(PuzzleRecordCodec.encode(requireNotNull(saved))) else null
+                      val cw=when {
+                          review!=null -> CleanReviewStore.blank(detected)
+                          gridChanged -> detected
+                          else -> requireNotNull(existing).crossword
+                      }
+                      DebugLog.i("ADMIN_LIBRARY_REDECODE","grid-detected fresh=${cw.rows}x${cw.cols} changed=$gridChanged clean=${review!=null} decision=${decision.reason}")
+                      val revisedRegions=PuzzleRegions(grid=grid.map{Vec2(it.x,it.y)})
+          '''+s[b:]
+          s=s.replace('sourceKey?.takeIf{it.isNotBlank()}?.let { key ->','sourceKey?.takeIf{review==null && it.isNotBlank()}?.let { key ->',2)
+          s=s.replace('if(partial!=null)DebugLog.w','if(partial!=null && review==null)DebugLog.w')
+          a=s.index('            val safeBoxes=')
+          s=s[:a]+'''            if(review!=null){
+                          stage("שומר עותק בדיקה במכשיר בלבד…")
+                          val label=ProviderMenu.winner(recognized.modelUsed)
+                          val count=cw.clues.count{GalleryRecoveryPolicy.isPlaceholder(it.text)}
+                          val info="$label · חיתוכים ${safeGeometry.size}/${expected.size} · לבדיקה $count"
+                          val id=review.save(cw,title,info,safeGeometry){out->
+                              check(bitmap.compress(Bitmap.CompressFormat.PNG,100,out)){"שמירת תמונת הבדיקה נכשלה"}
+                          }
+                          DebugLog.i("CLEAN_REVIEW","model=${recognized.modelUsed} placeholders=$count geometry=${safeGeometry.size}/${expected.size} canonical=false")
+                          return Outcome(true,info,recognized.providerUsed,recognized.modelUsed,false,id)
+                      }
+                      val working=requireNotNull(existing)
+                      val original=requireNotNull(saved)
+          '''+provisional+s[a:]
+          assert s.index('return Outcome(true,info') < s.index('CanonicalPuzzleCloud(context)')
+          p.write_text(s)
+          (src/'CleanReviewStore.kt').write_text('''package com.example.hebrewcrossword
+          
+          import java.io.*
+          
+          internal class CleanReviewStore(private val root:File) {
+              companion object {
+                  fun blank(grid:Crossword):Crossword = Crossword(grid.rows,grid.cols,grid.cells.map { row ->
+                      row.map { Cell(blocked=it.blocked) }.toMutableList()
+                  }.toMutableList()).also { it.assignNumbers();it.separatorPartOrder=grid.separatorPartOrder }
+              }
+              val library=PuzzleLibrary(root)
+              data class Detail(val info:String,val rows:Map<ClueEditorModel.Key,List<BoxF>>)
+              private fun meta(id:String):File {
+                  require(PuzzleLibrary.validId(id))
+                  return File(File(root,id),"review.dat")
+              }
+              fun save(cw:Crossword,title:String,info:String,geometry:Map<ClueEditorModel.Key,ClueGeometry>,write:(OutputStream)->Unit):String {
+                  require(cw.cells.all{row->row.all{it.letter.isEmpty()}})
+                  val record=library.create(CrosswordSession(cw),title)
+                  try {
+                      library.writeSource(record.id){write(it)}
+                      DataOutputStream(meta(record.id).outputStream().buffered()).use { out ->
+                          out.writeUTF(info)
+                          out.writeInt(geometry.size)
+                          for((key,g) in geometry){
+                              out.writeInt(key.number);out.writeUTF(key.direction.name)
+                              val boxes=g.lines.ifEmpty{listOf(g.union)}
+                              out.writeInt(boxes.size)
+                              for(b in boxes){out.writeFloat(b.left);out.writeFloat(b.top);out.writeFloat(b.right);out.writeFloat(b.bottom)}
+                          }
+                      }
+                      return record.id
+                  }catch(e:Exception){library.delete(record.id);throw e}
+              }
+              fun read(id:String):Detail=DataInputStream(meta(id).inputStream().buffered()).use { input ->
+                  val info=input.readUTF()
+                  val rows=linkedMapOf<ClueEditorModel.Key,List<BoxF>>()
+                  repeat(input.readInt().also{require(it in 0..5000)}){
+                      val k=ClueEditorModel.Key(input.readInt(),Direction.valueOf(input.readUTF()))
+                      rows[k]=List(input.readInt().also{require(it in 1..200)}){
+                          BoxF(input.readFloat(),input.readFloat(),input.readFloat(),input.readFloat())
+                      }
+                  }
+                  Detail(info,rows)
+              }
+          }
+          ''')
+          anchor='    private fun runSavedAdminRedecode('
+          patch('RecentCrosswordsActivity',
+           ('                    5->chooseRedecodeMode','                    11->cleanMenu(null,effective)\n                    5->chooseRedecodeMode'),
+           ('            5->chooseRedecodeMode{','            11->cleanMenu(target.entry,target.raw)\n            5->chooseRedecodeMode{'),
+           ('menu.add(0,100,0,"שחזר לכולם")','menu.add(0,100,0,"שחזר לכולם")\n                menu.add(0,11,5,"פענוח נקי לבדיקה")'),
+           ('100->restoreWithdrawn(raw)','100->restoreWithdrawn(raw)\n                        11->cleanMenu(null,effective)'),
+           (anchor,r'''    private var cleanBusy=false
+              private fun cleanMenu(entry:PuzzleLibrary.Entry?,item:WeeklyCrosswordsFetcher.Item){
+                  if(!moderationState.admin||!adminMode||cleanBusy||batchRunning)return
+                  val user=com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.uid?:return
+                  val store=CleanReviewStore(File(noBackupFilesDir,"clean-review/"+java.util.UUID.nameUUIDFromBytes(user.toByteArray())))
+                  fun allowed()=!isDestroyed && !isFinishing && moderationState.admin && adminMode &&
+                      com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.uid==user
+                  fun openReview(id:String){
+                      if(!allowed())return
+                      executor.execute{
+                          val result=runCatching{
+                              val saved=requireNotNull(store.library.load(id))
+                              val meta=store.read(id)
+                              val path=store.library.sourceFiles(id).first().absolutePath
+                              val bmp=requireNotNull(android.graphics.BitmapFactory.decodeFile(path))
+                              Triple(saved,meta,bmp)
+                          }
+                          runOnUiThread{
+                              if(allowed())result.onSuccess{(saved,meta,bmp)->
+                                  CleanReviewDialog.show(this,saved,meta,bmp,store)
+                              }.onFailure{toastAdmin("לא ניתן לפתוח את עותק הבדיקה")}
+                          }
+                      }
+                  }
+                  fun history(){
+                      executor.execute{
+                          val records=store.library.list().entries.mapNotNull{it.puzzle}
+                          runOnUiThread{
+                              if(!allowed())return@runOnUiThread
+                              if(records.isEmpty()){toastAdmin("אין עדיין בדיקות שמורות");return@runOnUiThread}
+                              val date=SimpleDateFormat("dd/MM HH:mm",Locale.US)
+                              AlertDialog.Builder(this).setTitle("בדיקות במכשיר בלבד")
+                                  .setItems(records.map{date.format(Date(it.createdAt))+" · "+it.title}.toTypedArray()){_,i->openReview(records[i].id)}
+                                  .setNegativeButton("סגור",null).show()
+                          }
+                      }
+                  }
+                  AlertDialog.Builder(this).setTitle("פענוח נקי לבדיקה")
+                      .setMessage(WeeklyCrosswordsFetcher.displayTitle(item)+"\n\nהתמונה תורד מחדש ויופעלו AI וחיתוכים מקומיים. עותק ריק יישמר בנפרד במכשיר בלבד. התשבץ הקיים והמאגר המשותף לא ישתנו.")
+                      .setNeutralButton("בדיקות קודמות"){_,_->history()}
+                      .setNegativeButton("ביטול",null)
+                      .setPositiveButton("בחר מודל"){_,_->chooseRedecodeMode{mode,options->
+                          if(allowed() && !cleanBusy){
+                              cleanBusy=true
+                              val status=TextView(this).apply{setPadding(dp(20),dp(20),dp(20),dp(20));text="מתחיל פענוח נקי…";gravity=Gravity.RIGHT}
+                              val waitDialog=AlertDialog.Builder(this).setTitle("בדיקה מקומית").setView(status).setCancelable(false).show()
+                              executor.execute{
+                                  val out=runCatching{AdminLibraryRedecodeRunner.clean(this,entry,item,mode,options,store){stage->
+                                      runOnUiThread{if(!isDestroyed)status.text=stage}
+                                  }}.getOrElse{AdminLibraryRedecodeRunner.Outcome(false,"הבדיקה נכשלה")}
+                                  runOnUiThread{
+                                      cleanBusy=false
+                                      if(!isDestroyed)waitDialog.dismiss()
+                                      if(!allowed())return@runOnUiThread
+                                      val id=out.reviewId
+                                      if(id!=null)openReview(id)
+                                      else AlertDialog.Builder(this).setTitle("הבדיקה לא הושלמה").setMessage(out.detail).setPositiveButton("סגור",null).show()
+                                  }
+                              }
+                          }
+                      }}.show()
+              }
+          
+          '''+anchor))
+          (src/'CleanReviewDialog.kt').write_text(r'''package com.example.hebrewcrossword
+          
+          import android.app.Dialog
+          import android.graphics.Bitmap
+          import android.view.*
+          import android.widget.*
+          import androidx.appcompat.app.AlertDialog
+          import androidx.appcompat.app.AppCompatActivity
+          
+          internal object CleanReviewDialog {
+              fun show(ctx:AppCompatActivity,record:SavedPuzzle,detail:CleanReviewStore.Detail,photo:Bitmap,store:CleanReviewStore){
+                  val dialog=Dialog(ctx,android.R.style.Theme_Material_Light_NoActionBar)
+                  val cw=record.crossword
+                  fun px(n:Int)=UiKit.dp(ctx,n)
+                  fun column()=LinearLayout(ctx).apply{orientation=LinearLayout.VERTICAL;layoutDirection=View.LAYOUT_DIRECTION_RTL}
+                  fun label(value:String,size:Float)=TextView(ctx).apply{
+                      text=value;textSize=size;gravity=Gravity.RIGHT;setTextColor(UiKit.primaryText())
+                      setPadding(px(10),px(5),px(10),px(5))
+                  }
+                  val root=column().apply{setBackgroundColor(0xfffaf8ff.toInt());setPadding(px(8),px(8),px(8),px(8))}
+                  val bar=LinearLayout(ctx)
+                  bar.addView(label("בדיקה מקומית",18f),LinearLayout.LayoutParams(0,-2,1f))
+                  bar.addView(UiKit.button(ctx,"סגור",true){dialog.dismiss()})
+                  root.addView(bar)
+                  val scroll=ScrollView(ctx)
+                  val body=column()
+                  scroll.addView(body)
+                  root.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
+                  body.addView(label(record.title,16f))
+                  body.addView(label(detail.info,14f))
+                  val board=CrosswordView(ctx)
+                  board.crossword=cw
+                  body.addView(board,LinearLayout.LayoutParams(-1,-2))
+                  val nav=LinearLayout(ctx)
+                  val clue=label("",18f).apply{setBackgroundColor(UiKit.primaryContainer(ctx));setTextIsSelectable(true)}
+                  val crops=column()
+                  val all=cw.clues.sortedWith(compareBy<Clue>{it.direction.ordinal}.thenBy{it.number})
+                  var pos=0
+                  fun display(k:ClueEditorModel.Key){
+                      val i=all.indexOfFirst{it.direction==k.direction && it.number==k.number}
+                      if(i<0)return
+                      pos=i
+                      val dir=if(k.direction==Direction.HORIZONTAL)"מאוזן" else "מאונך"
+                      clue.text="${k.number} $dir · "+ClueDisplay.visibleText(all[i].text)
+                      crops.removeAllViews()
+                      val boxes=detail.rows[k].orEmpty()
+                      if(boxes.isEmpty())crops.addView(label("לא נמצא חיתוך OCR מאומת",15f))
+                      for(b in boxes){
+                          val x=(b.left*photo.width).toInt().coerceIn(0,photo.width-1)
+                          val y=(b.top*photo.height).toInt().coerceIn(0,photo.height-1)
+                          val endX=kotlin.math.ceil(b.right*photo.width).toInt().coerceIn(x+1,photo.width)
+                          val endY=kotlin.math.ceil(b.bottom*photo.height).toInt().coerceIn(y+1,photo.height)
+                          crops.addView(ImageView(ctx).apply{
+                              adjustViewBounds=true
+                              setImageBitmap(Bitmap.createBitmap(photo,x,y,endX-x,endY-y))
+                              contentDescription="חיתוך ${k.number} $dir"
+                          },LinearLayout.LayoutParams(-1,-2))
+                      }
+                      val group=CompoundClues.logicalFor(cw,k)
+                      board.compoundEntries=group?.segments?.takeIf{it.size>1}.orEmpty()
+                  }
+                  board.onSelectionChanged={k->if(k!=null)display(k)}
+                  fun go(i:Int){
+                      if(all.isEmpty())return
+                      val c=all[(i+all.size)%all.size]
+                      board.selectEntry(c.number,c.direction,false)
+                  }
+                  fun button(title:String,action:()->Unit){
+                      nav.addView(UiKit.button(ctx,title,action=action),LinearLayout.LayoutParams(0,-2,1f))
+                  }
+                  button("הקודמת"){go(pos-1)}
+                  button("רשימה"){
+                      AlertDialog.Builder(ctx).setTitle("הגדרות הבדיקה").setItems(all.map{
+                          "${it.number} "+(if(it.direction==Direction.HORIZONTAL)"מאוזן" else "מאונך")+" · "+ClueDisplay.visibleText(it.text)
+                      }.toTypedArray()){_,i->go(i)}.show()
+                  }
+                  button("הבאה"){go(pos+1)}
+                  body.addView(nav);body.addView(clue);body.addView(crops)
+                  body.addView(label("אפשר להקליד לניסיון. כל פתיחה מתחילה בלוח ריק.",14f))
+                  body.addView(UiKit.button(ctx,"מחק עותק בדיקה",danger=true){
+                      AlertDialog.Builder(ctx).setTitle("למחוק את עותק הבדיקה בלבד?")
+                          .setNegativeButton("ביטול",null).setPositiveButton("מחק"){_,_->
+                              runCatching{store.library.delete(record.id)}.onSuccess{dialog.dismiss()}
+                                  .onFailure{Toast.makeText(ctx,"המחיקה נכשלה",Toast.LENGTH_SHORT).show()}
+                          }.show()
+                  })
+                  dialog.setContentView(root)
+                  dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+                  root.setOnApplyWindowInsetsListener{view,insets->
+                      view.setPadding(px(8)+insets.systemWindowInsetLeft,px(8)+insets.systemWindowInsetTop,px(8)+insets.systemWindowInsetRight,px(8)+insets.systemWindowInsetBottom)
+                      insets
+                  }
+                  dialog.show()
+                  go(0)
+              }
+          }
+          ''')
+          (tests/'Clean244Test.kt').write_text('''package com.example.hebrewcrossword
+          import org.junit.Test
+          import org.junit.Assert.*
+          import java.io.File
+          import java.nio.file.Files
+          
+          class Clean244Test {
+              private fun board()=Crossword(5,5,MutableList(5){r->MutableList(5){c->Cell(blocked=r==2&&c==2)}}).apply{
+                  assignNumbers()
+                  cell(0,4).letter="א"
+                  clues.add(Clue(1,Direction.HORIZONTAL,"מקור (5)"))
+              }
+              @Test fun freshGrid(){
+                  val source=board()
+                  val fresh=CleanReviewStore.blank(source)
+                  assertNotEquals(source.puzzleId,fresh.puzzleId)
+                  assertTrue(fresh.clues.isEmpty())
+                  assertTrue(fresh.cell(2,2).blocked)
+                  assertEquals("",fresh.cell(0,4).letter)
+                  fresh.cell(0,4).letter="ב"
+                  assertEquals("א",source.cell(0,4).letter)
+                  assertEquals(1,fresh.cell(0,4).number)
+              }
+              @Test fun isolatedRoundTrip(){
+                  val dir=Files.createTempDirectory("review244").toFile()
+                  try{
+                      val normal=PuzzleLibrary(File(dir,"normal"))
+                      val old=normal.create(CrosswordSession(board()),"תשבץ")
+                      val bytes=PuzzleRecordCodec.encode(old)
+                      val store=CleanReviewStore(File(dir,"review"))
+                      val clean=CleanReviewStore.blank(old.crossword)
+                      clean.clues.add(Clue(1,Direction.HORIZONTAL,"חדש (5)"))
+                      val key=ClueEditorModel.Key(1,Direction.HORIZONTAL)
+                      val a=BoxF(.1f,.2f,.4f,.3f)
+                      val b=BoxF(.1f,.3f,.5f,.4f)
+                      val id=store.save(clean,old.title,"Claude",mapOf(key to ClueGeometry(a,listOf(a,b)))){it.write(42)}
+                      val opened=store.library.load(id)!!
+                      assertNull(opened.reference)
+                      assertEquals("חדש (5)",opened.crossword.clues.single().text)
+                      assertEquals(listOf(a,b),store.read(id).rows[key])
+                      opened.crossword.cell(0,4).letter="ג"
+                      assertEquals(0,store.library.load(id)!!.filledCells)
+                      assertNull(normal.load(id))
+                      store.library.delete(id)
+                      assertNull(store.library.load(id))
+                      assertArrayEquals(bytes,PuzzleRecordCodec.encode(normal.load(old.id)!!))
+                  }finally{dir.deleteRecursively()}
+              }
+              @Test fun failedWriteLeavesNoReview(){
+                  val dir=Files.createTempDirectory("review244").toFile()
+                  try{
+                      val store=CleanReviewStore(dir)
+                      val blank=CleanReviewStore.blank(board())
+                      assertTrue(runCatching{store.save(blank,"בדיקה","",emptyMap()){error("write failure")}}.isFailure)
+                      assertTrue(store.library.list().entries.isEmpty())
+                  }finally{dir.deleteRecursively()}
+              }
+              @Test fun rejectProgress(){
+                  val dir=Files.createTempDirectory("review244").toFile()
+                  try{
+                      val store=CleanReviewStore(dir)
+                      assertTrue(runCatching{store.save(board(),"בדיקה","",emptyMap()){it.write(1)}}.isFailure)
+                      assertTrue(store.library.list().entries.isEmpty())
+                  }finally{dir.deleteRecursively()}
+              }
+          }
+          ''')
+          for name in ['CleanReviewStore','CleanReviewDialog']:
+           code=(src/(name+'.kt')).read_text()
+           assert not any(word in code for word in ['CanonicalPuzzleCloud','CanonicalPuzzleIndex','ClueRegionStore','FirebaseDatabase','MainActivity','crossword-library'])
           p=Path('app/build.gradle.kts')
           t=p.read_text()
           assert t.count('versionName = "0.15.240"')==1 and 'versionCode = 390' in t
-          p.write_text(t.replace('versionName = "0.15.240"','versionName = "0.15.243"').replace("versionCode = 390","versionCode = 393"))
+          p.write_text(t.replace('versionName = "0.15.240"','versionName = "0.15.244"').replace("versionCode = 390","versionCode = 394"))
           PY
       - name: Compile regular build and run Claude, series and time budget tests
         shell: bash
         run: |
           set -euo pipefail
           cd "$HIGI_ROOT"
-          gradle --no-daemon --max-workers=2 -PhigiDryBuild=false :app:assembleDebug :app:testDebugUnitTest --tests '*.LinkedReview243Test' --tests '*.ClaudeQaTest' --tests '*.SeriesPromptTest' --tests '*.AdminAiTimeBudgetV218JUnitTest'
+          gradle --no-daemon --max-workers=2 -PhigiDryBuild=false :app:assembleDebug :app:testDebugUnitTest --tests '*.Clean244Test' --tests '*.LinkedReview243Test' --tests '*.ClaudeQaTest' --tests '*.SeriesPromptTest' --tests '*.AdminAiTimeBudgetV218JUnitTest'
           grep -Eq 'HIGI_DRY_BUILD[[:space:]]*=[[:space:]]*false' app/build/generated/source/buildConfig/debug/com/example/hebrewcrossword/BuildConfig.java
           python - <<'PY'
           from pathlib import Path
           import xml.etree.ElementTree as ET
           suites=[ET.parse(f).getroot() for f in Path('app/build/test-results/testDebugUnitTest').glob('TEST-*.xml')]
-          for name in ['LinkedReview243Test','ClaudeQaTest','SeriesPromptTest','AdminAiTimeBudgetV218JUnitTest']:
+          for name in ['Clean244Test','LinkedReview243Test','ClaudeQaTest','SeriesPromptTest','AdminAiTimeBudgetV218JUnitTest']:
               suite,=[s for s in suites if s.get('name','').endswith('.'+name)]
               assert int(suite.get('tests')) >= (11 if name=='ClaudeQaTest' else 1) and not any(int(suite.get(k,'0')) for k in ('skipped','failures','errors'))
               print(name,suite.get('tests'),'passed')
@@ -1103,12 +1447,12 @@ jobs:
           # the distribution APK with the independently verified original key.
           "$signer" verify --print-certs "$apk" > "$RUNNER_TEMP/gradle-signature.txt"
           grep -Ei 'certificate SHA-(1|256) digest:' "$RUNNER_TEMP/gradle-signature.txt" || true
-          signed="$RUNNER_TEMP/Higi-0.15.243.apk"
+          signed="$RUNNER_TEMP/Higi-0.15.244.apk"
           "$signer" sign --ks "$RUNNER_TEMP/higi-original-signing.keystore" \
             --ks-key-alias androiddebugkey --ks-pass pass:android --key-pass pass:android \
             --out "$signed" "$apk"
           "$aapt" dump badging "$signed" > "$RUNNER_TEMP/normal-badging.txt"
-          grep -F "package: name='com.example.hebrewcrossword' versionCode='393' versionName='0.15.243'" "$RUNNER_TEMP/normal-badging.txt"
+          grep -F "package: name='com.example.hebrewcrossword' versionCode='394' versionName='0.15.244'" "$RUNNER_TEMP/normal-badging.txt"
           "$aapt" dump permissions "$signed" > "$RUNNER_TEMP/normal-permissions.txt"
           grep -F 'android.permission.INTERNET' "$RUNNER_TEMP/normal-permissions.txt"
           "$signer" verify --verbose --print-certs "$signed" > "$RUNNER_TEMP/normal-signature.txt" 2>&1
@@ -1155,7 +1499,7 @@ jobs:
           PEQcxQeHKymPAgHcsahFP4bTFgjYeQQjXZ3Gk8y4monp8cuxrHyldJqZgQ==
           -----END CERTIFICATE-----
           PEM
-          apk=Higi-0.15.243.apk
+          apk=Higi-0.15.244.apk
           sha256sum "$apk" | tee sealed/SHA256SUMS.txt
           openssl cms -encrypt -binary -aes256 -in "$apk" -outform DER -out sealed/higi.p7m recipient.crt
           test -s sealed/higi.p7m
@@ -1163,7 +1507,7 @@ jobs:
       - name: Keep encrypted candidate output only
         uses: actions/upload-artifact@v4
         with:
-          name: Higi-243-sealed
+          name: Higi-244-sealed
           path: ${{ runner.temp }}/sealed/
           compression-level: 0
           if-no-files-found: error
@@ -1174,3 +1518,4 @@ jobs:
         run: |
           rm -rf "$RUNNER_TEMP/higi-source" "$RUNNER_TEMP/higi-extracted" "$RUNNER_TEMP/android-ocr-baseline.txt"
           rm -f "$RUNNER_TEMP/higi-original-signing.keystore" "$RUNNER_TEMP/higi-signing-cert.der" "$HOME/.android/debug.keystore"
+
