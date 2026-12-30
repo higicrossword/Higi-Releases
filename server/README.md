@@ -42,3 +42,56 @@ The server binds only to loopback. POST /scan takes no input, runs synchronously
 ## Operational boundary
 
 Keep state private and outside the repository. Local SQLite persists between restarts on one host. Before running in a managed service, replace local state with durable shared storage and atomic issue claims, configure retention, authenticated invocation and bounded retries, and test publisher access from the chosen region. No deployment is configured by this directory.
+
+## Offline grid and segment QA
+
+Run this second stage explicitly after a scan. It opens the collector database read-only.
+The HTTP handler never invokes it. It requires local Tesseract 5 with Hebrew data,
+a JDK (tested with 21), Kotlin CLI and the private 0.15.175 source ZIP.
+The build checks the ZIP digest and extracts the Kotlin grid code and the segment
+ownership logic from the checked-out QA workflow. Only use trusted build inputs.
+The workflow is read as text. No workflow, Android build or model API is invoked.
+
+```sh
+python build_engine.py "$PRIVATE_SOURCE_ZIP" ../.github/workflows/higi-v240-claude-admin.yml
+state="$HOME/.local/state/higi-collector"
+out="$HOME/.local/state/higi-review-$(date +%s)"
+python analyze.py --state "$state" --output "$out" --engine engine.jar --tessdata "$TESSDATA_DIR"
+python audit.py --state "$state" --output "$out"
+```
+
+The tessdata directory must contain heb.traineddata. The local test used the 0.15.253
+Hebrew file with SHA-256 `11f9e43ab227f786352a50f75c94c2e9906f1baba86d93276da19da7ce0904db`.
+Alternatively pass `--compiler /path/to/kotlin/lib` to the build script with the
+compiler jars and kotlin-stdlib.jar. Keep the jar, ZIP, training data, phone logs,
+database and all output outside version control. The jar contains private code.
+
+Each run requires a fresh output directory. Keep the scan snapshot unchanged until
+the audit finishes. For each visual input the analyzer saves an oriented grayscale
+page, result.json and one PNG per segment in reading order. Coordinates refer
+to page.png, in pixels with exclusive right and bottom bounds. PDF pages use
+the first page rendered with a longest side of 1800 pixels. Keys use Hebrew
+right-to-left numbering. H is across and V is down. The PressReader image
+contains only the grid. Its empty crop set is excluded from coverage.
+
+An optional `--locks /private/locks.json` takes an object keyed by the full source
+blob SHA-256, with entries like `{"H1":[[40,20,180,50]],"V3":[[45,90,230,113]]}`.
+Supply only coordinates from the same normalized page. No phone state is read.
+Manual entries override inferred segments and are preserved even if they conflict
+with each other. The audit flags such conflicts for manual resolution.
+
+The JVM adapter uses GridAnalysis and Unique253. Initial regions come from local
+Hebrew word boxes, layout heuristics and ordered matching against grid numbers.
+This does not run the Android UI or its model-assisted clue text and repair paths.
+The server checks rectangle intersections even for weekly layouts. Every result
+requires review. Matching counts do not establish word accuracy, correct reading
+order, complete boundaries or identity of two puzzles with the same layout.
+In particular, watch references to other clues, skipped tens and column changes.
+
+The analyzer prints issue, route, number of candidates and number without crops.
+It returns nonzero on processing errors. The audit checks inventory, intersections,
+PNG presence, cross-route grids and publisher numbering where available.
+Add `--phone /private/log.txt` to audit to compare dimensions and clue counts
+for matching successful SERIES_QA records. Missing candidates are reported
+separately from structural failures. A zero exit status is not publication approval.
+Neither command writes to the source database or distributes results.
