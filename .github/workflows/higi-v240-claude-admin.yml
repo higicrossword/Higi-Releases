@@ -1573,72 +1573,8 @@ jobs:
           assert t.count('versionName = "0.15.240"')==1 and 'versionCode = 390' in t
           p.write_text(t.replace('versionName = "0.15.240"','versionName = "0.15.250"').replace("versionCode = 390","versionCode = 400"))
           PY
-      - name: Compile regular build and run Claude, series and time budget tests
-        shell: bash
-        run: |
-          set -euo pipefail
-          cd "$HIGI_ROOT"
-          gradle --no-daemon --max-workers=2 -PhigiDryBuild=false :app:assembleDebug :app:testDebugUnitTest --tests '*.Segments250Test' --tests '*.SeriesBatchTest' --tests '*.Shift247Test' --tests '*.Tartey245Test' --tests '*.Clean244Test' --tests '*.LinkedReview243Test' --tests '*.ClaudeQaTest' --tests '*.SeriesPromptTest' --tests '*.AdminAiTimeBudgetV218JUnitTest'
-          grep -Eq 'HIGI_DRY_BUILD[[:space:]]*=[[:space:]]*false' app/build/generated/source/buildConfig/debug/com/example/hebrewcrossword/BuildConfig.java
-          python - <<'PY'
-          from pathlib import Path
-          import xml.etree.ElementTree as ET
-          suites=[ET.parse(f).getroot() for f in Path('app/build/test-results/testDebugUnitTest').glob('TEST-*.xml')]
-          for name in ['Segments250Test','SeriesBatchTest','Shift247Test','Tartey245Test','Clean244Test','LinkedReview243Test','ClaudeQaTest','SeriesPromptTest','AdminAiTimeBudgetV218JUnitTest']:
-              suite,=[s for s in suites if s.get('name','').endswith('.'+name)]
-              assert int(suite.get('tests')) >= (11 if name=='ClaudeQaTest' else 1) and not any(int(suite.get(k,'0')) for k in ('skipped','failures','errors'))
-              print(name,suite.get('tests'),'passed')
-          PY
-      - name: Verify certificate and sign only the regular APK
-        shell: bash
-        env:
-          HIGI_KEYSTORE_B64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_B64 }}
-        run: |
-          set -euo pipefail
-          cd "$HIGI_ROOT"
-          trap 'rm -f "$RUNNER_TEMP/higi-original-signing.keystore"' EXIT
-          umask 077
-          test -n "$HIGI_KEYSTORE_B64"
-          key="$RUNNER_TEMP/higi-original-signing.keystore"
-          printf '%s' "$HIGI_KEYSTORE_B64" | base64 -d > "$key"
-          test "$(stat -c %s "$key")" -ge 512
-          chmod 600 "$key"
-          # Validate the actual secret certificate before using it to sign anything.
-          keytool -exportcert -alias androiddebugkey -keystore "$key" -storepass android -file "$RUNNER_TEMP/higi-signing-cert.der"
-          printf '%s  %s\n' '3d3045b10214de7fdc3f08c254a3475d95fa2294cd8fcfa5afcb768f46735599' "$RUNNER_TEMP/higi-signing-cert.der" | sha256sum -c -
-          printf '%s  %s\n' 'c9f40fd08139e01093f871672b703ec6d37d403d' "$RUNNER_TEMP/higi-signing-cert.der" | sha1sum -c -
-          unset HIGI_KEYSTORE_B64
-          apk="app/build/outputs/apk/debug/app-debug.apk"
-          test -s "$apk"
-          config="app/build/generated/source/buildConfig/debug/com/example/hebrewcrossword/BuildConfig.java"
-          grep -Eq 'HIGI_DRY_BUILD\s*=\s*false' "$config"
-          sdk="$ANDROID_HOME"
-          aapt="$(find "$sdk/build-tools" -name aapt -type f | sort -V | tail -1)"
-          signer="$(find "$sdk/build-tools" -name apksigner -type f | sort -V | tail -1)"
-          # Gradle can select a different debug keystore on Linux. Explicitly sign
-          # the distribution APK with the independently verified original key.
-          "$signer" verify --print-certs "$apk" > "$RUNNER_TEMP/gradle-signature.txt"
-          grep -Ei 'certificate SHA-(1|256) digest:' "$RUNNER_TEMP/gradle-signature.txt" || true
-          signed="$RUNNER_TEMP/Higi-0.15.250.apk"
-          "$signer" sign --ks "$RUNNER_TEMP/higi-original-signing.keystore" \
-            --ks-key-alias androiddebugkey --ks-pass pass:android --key-pass pass:android \
-            --out "$signed" "$apk"
-          "$aapt" dump badging "$signed" > "$RUNNER_TEMP/normal-badging.txt"
-          grep -F "package: name='com.example.hebrewcrossword' versionCode='400' versionName='0.15.250'" "$RUNNER_TEMP/normal-badging.txt"
-          "$aapt" dump permissions "$signed" > "$RUNNER_TEMP/normal-permissions.txt"
-          grep -F 'android.permission.INTERNET' "$RUNNER_TEMP/normal-permissions.txt"
-          "$signer" verify --verbose --print-certs "$signed" > "$RUNNER_TEMP/normal-signature.txt" 2>&1
-          python - "$RUNNER_TEMP/normal-signature.txt" <<'PY'
-          import re,sys
-          from pathlib import Path
-          s=Path(sys.argv[1]).read_text()
-          for bits,want in [('256','3d3045b10214de7fdc3f08c254a3475d95fa2294cd8fcfa5afcb768f46735599'),('1','c9f40fd08139e01093f871672b703ec6d37d403d')]:
-              vals={m.replace(':','').lower() for m in re.findall(r'(?im)^.*?\bcertificate\s+SHA-?'+bits+r'\s+digest\s*:\s*([0-9a-f:]+)\s*$',s)}
-              print('QA_SIGNED_CERT_SHA'+bits,sorted(vals))
-              assert vals=={want},'INSTALLED_APP_CERTIFICATE_MISMATCH_SHA'+bits
-          PY
 
-      - name: Encrypt verified APK for the requesting administrator
+      - name: Encrypt crop source review for the requesting administrator
         shell: bash
         run: |
           set -euo pipefail
@@ -1647,31 +1583,34 @@ jobs:
           mkdir sealed
           cat > recipient.crt <<'PEM'
           -----BEGIN CERTIFICATE-----
-          MIIEBTCCAm2gAwIBAgIUGYTqaiX7V2Q2Z4Dhu2H1gHv9q9UwDQYJKoZIhvcNAQEL
-          BQAwEjEQMA4GA1UEAwwHSGlnaTI0NTAeFw0yNjEyMjkwNzI2MDVaFw0yNzAxMDUw
-          NzI2MDVaMBIxEDAOBgNVBAMMB0hpZ2kyNDUwggGiMA0GCSqGSIb3DQEBAQUAA4IB
-          jwAwggGKAoIBgQDs1ZWOGRGTXlZnNcUdocpTFVBEdhjfT7uu3Y/WyAXBDQjevvkM
-          yaWtPYtWIMslbPcxJ2p1xr/sg16BUQgY8TGxSyg6GjdIksgV3i1X0oKSgJy/i+6g
-          sYugXtl5nvf/p5Wd9US//X4RsZQHH9+maiQxpMnZ3AjzS1wj1ZSJx/rOFiwQJW5R
-          G5Xg0m5sg1zFsEgJsXD9EULGmNOjN+HpT8N/oO4FNxbrp+yhifwcEPOkG08Wc51D
-          Gfbg7sGSuZUINz816AT+jxDKNtI2dXTD+NjwseXAIlp+C/JpLxbB9XKmqk9szb4O
-          TV892ulCt1PhTmx8MfO8i3OOU9Ce4stASS4x0bBQyg4xFQBPRPV+eEH3NuVtmKIK
-          xAzKsqm7b6GoPmcDN8acMIoBq7GtubxhrB/EvZFEdo662CFxvWuinknuWhmtr6+i
-          cg/HGb7YDftYLfyfbqSmI5CKFEQsTTOTz73QVdpTm65T/F2C7eW5ws037TeO9Z1j
-          TcFXLxncVrcNtakCAwEAAaNTMFEwHQYDVR0OBBYEFKugc3FaG9IDD/8z+46co3bY
-          VDnNMB8GA1UdIwQYMBaAFKugc3FaG9IDD/8z+46co3bYVDnNMA8GA1UdEwEB/wQF
-          MAMBAf8wDQYJKoZIhvcNAQELBQADggGBACgVia8q5mocTVay2k6QrdO9vUXEMkSW
-          GmkfA0i7QDfDtiNNp8cSJJBv1YehiINqp2dI0LEnD0Mg/DNd03dl+RzEYsfCdxkJ
-          e6SuKHx+VVbSumVp0n4Vwr/msBD78i+UTWXZj2rycL9NwjUcC154ilb66aCAbmE7
-          09E/Y3Xqk4JZ5KAID2UEaxn/EyRU9JwV+Jpe+RjanfYLYOMAHuNnzKuhGYuoRjdD
-          hcEGeckitlh2BBFRMBQUChX3s+z83TEDlVigKACiggXi/shyaBphiHdk4eRV4C23
-          qyrm5FnCBAdWlKTIhb47RUN8oiWAkQNuC6ojYWY6bpgTqIUB0bJN1D2DLfe1YpZ6
-          gcTgyXnJIxY8QzSvSX8CK/m6jZMWqXBzLn+M2l0UDdlaHCiAdcrQ/c2f12Ix/F0Q
-          Xxoxf+kObFbTYOlBEJX0nbGDM57/PlBD7i2Lpxjuo5F1jWSrWuM5Dz9zdc9IG9/5
-          /xLoS3FhbYQfedMTE5UFir3zkxa/IrzEaA==
+          MIIEBTCCAm2gAwIBAgIUEcgvl+Lb1dxwomL9qeAC6Hc0yxwwDQYJKoZIhvcNAQEL
+          BQAwEjEQMA4GA1UEAwwHSGlnaTI1MTAeFw0yNjEyMzAwODM5NDNaFw0yNzAxMDYw
+          ODM5NDNaMBIxEDAOBgNVBAMMB0hpZ2kyNTEwggGiMA0GCSqGSIb3DQEBAQUAA4IB
+          jwAwggGKAoIBgQDLbyCGcpk+noxcEz/YltuFuTQYj3Jx5FcvF72g1XPEst9a44Va
+          eHkYMoXuNTO4bcPnj02oNhlWs7SpvbDz+dSxOWpFrEcAoKFe2+JrfWOb3aXUPrhS
+          htr3Joxi4gu+cPC9U3v3pY4EyZhyyLXL7vPCGinMfkq6tM0YzsArL3DEZ+sdxh20
+          YZ+EJjAqesmentK4NXU7tor6akUCSqXYctfKoUPO1iO7aaCoICNkyy4x43yIbtwl
+          P/iyPJa4FvVAyp4kxFXgBYyscg/pYj0CFJcMzAGmDKzAStRFuMz5tQgwS9npNy7s
+          53r6cpZZkgbEuKzdJPIKjSKmysnFiCxRcicRzo79TtFpKVogleoDVN63dbiz+i2h
+          cJfAf+8OQg6t4nooM+wI20YYlWYEHCBR0bG9796cl5HeLYSUgLO2w0IR0FpLkcN6
+          vmR2OG99c7QTNkp9f8xmR8r4d+Yj17alsStRf8zey2VknLNppW0cGIyyQvMVVwRG
+          xwckDgj5bWD/aVkCAwEAAaNTMFEwHQYDVR0OBBYEFIuFTu9wSxIzDPp+gUKXrue3
+          bbjPMB8GA1UdIwQYMBaAFIuFTu9wSxIzDPp+gUKXrue3bbjPMA8GA1UdEwEB/wQF
+          MAMBAf8wDQYJKoZIhvcNAQELBQADggGBACtgD9x7MblyuyYOrzoAN+A8+BBEuWjG
+          XmLaf8wQ3s3iOcg5zVLcn4+CahuJ3cI3GxnBwLjiuGLZCI713VL4E/8rv2HTCyRS
+          gbjnjrzmLg/w3oXz8t5MCypu2gIXYEZQwfUJR2Thaq9ePAo1RLBkzxV4ZnpSpzbY
+          /W89x1Kil60lHvkxxO7hfb1yNzd8oknPA2tuy47lT+J2kiqdARXly4oAabAFSHHL
+          MDNJN6v/sJJIcdgXRvp3sSeVQLlG6RlmrLZBn520P/w2UsQyk9A7/za9sO6g5Tzp
+          GzPRuI17scP5Sg4pcAA5PWQQVa4y9NggU2sR/P7MUu4aYObASUTMsJHGjYS1dMI6
+          TVAlQLV4UakJeQjoHiPl6JHxBww6Br/5hZmnWuRMLG698hKe2bobdlPrLHRafop6
+          Z8JFWo5neNiFDhyH6qLoseQQ6Bsuh5rRBxk5zIMRrItxVnSn3L7Nj7+NJ2d8em2U
+          eYK5C/8hXyWwiFN3/DcW+/YVOFB2TEZlDQ==
           -----END CERTIFICATE-----
           PEM
-          apk=Higi-0.15.250.apk
+          apk=review.zip
+          cd "$HIGI_ROOT/app/src/main/java/com/example/hebrewcrossword"
+          zip -q "$RUNNER_TEMP/$apk" *Clue*.kt *Ocr*.kt MainActivity.kt *Geometry*.kt Segments250.kt
+          cd "$RUNNER_TEMP"
           sha256sum "$apk" | tee sealed/SHA256SUMS.txt
           openssl cms -encrypt -binary -aes256 -in "$apk" -outform DER -out sealed/higi.p7m recipient.crt
           test -s sealed/higi.p7m
@@ -1679,7 +1618,7 @@ jobs:
       - name: Keep encrypted candidate output only
         uses: actions/upload-artifact@v4
         with:
-          name: Higi-250-sealed
+          name: Higi-250-review
           path: ${{ runner.temp }}/sealed/
           compression-level: 0
           if-no-files-found: error
