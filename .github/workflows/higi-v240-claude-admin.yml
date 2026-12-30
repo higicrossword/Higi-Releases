@@ -1,4 +1,4 @@
-name: Higi 0.15.251 - Isolated clean review encrypted candidate
+name: Higi 0.15.252 - Isolated clean review encrypted candidate
 on:
   push:
     branches: ['qa/v240-claude-admin']
@@ -1624,26 +1624,103 @@ jobs:
               @Test fun attached(){assertEquals("17. abc",Crop251.normalize("17. abc",17))}
           }
           ''')
+          (src/'Overlap252.kt').write_text('''package com.example.hebrewcrossword
+          import android.graphics.Bitmap
+          import kotlin.math.*
+          
+          internal object Overlap252 {
+              data class Ink(val x:Int,val y:Int,val r:Int,val b:Int)
+              fun duplicate(last:Ink,first:Ink,next:Ink):Boolean {
+                  if(first.r-first.x<12 || first.b-first.y<7 || next.y<=first.b || next.r-next.x<12 || next.b-next.y<7)return false
+                  if(abs(last.y-first.y)>2 || abs(last.b-first.b)>2)return false
+                  val overlap=min(last.r,first.r)-max(last.x,first.x)
+                  return overlap>=0.92*max(last.r-last.x,first.r-first.x)
+              }
+              private fun ink(src:Bitmap,box:BoxF):Ink? {
+                  val x=floor(box.left).toInt().coerceAtLeast(0)
+                  val y=floor(box.top).toInt().coerceAtLeast(0)
+                  val w=ceil(box.right).toInt().coerceAtMost(src.width)-x
+                  val h=ceil(box.bottom).toInt().coerceAtMost(src.height)-y
+                  if(w<12 || h<7 || w.toLong()*h>1500000)return null
+                  val buf=IntArray(w)
+                  var l=w;var t=h;var r=0;var b=0
+                  for(j in 0 until h){
+                      src.getPixels(buf,0,w,x,y+j,w,1)
+                      for(i in buf.indices){
+                          val c=buf[i]
+                          if((c ushr 24)>100 && (c ushr 16 and 255)*3+(c ushr 8 and 255)*6+(c and 255)<1870){
+                              l=min(l,i);r=max(r,i+1);t=min(t,j);b=j+1
+                          }
+                      }
+                  }
+                  return if(r>l) Ink(x+l,y+t,x+r,y+b) else null
+              }
+              fun select(src:Bitmap,k:ClueEditorModel.Key,prev:Int,before:List<BoxF>,current:List<BoxF>):List<BoxF>{
+                  if(before.isEmpty() || current.isEmpty() || src.isRecycled)return current
+                  val parts=Segments250.pixels(src,current)
+                  if(parts.size<2)return current
+                  val tail=Segments250.pixels(src,before).lastOrNull()?:return current
+                  val drop=runCatching{
+                      val a=ink(src,tail)?:return@runCatching false
+                      val b=ink(src,parts.first())?:return@runCatching false
+                      val c=ink(src,parts[1])?:return@runCatching false
+                      duplicate(a,b,c)
+                  }.getOrDefault(false)
+                  DebugLog.i("CLUE_OVERLAP","key=$k previous=$prev parts=${parts.size} removedFirst=$drop")
+                  return if(drop)parts.drop(1) else current
+              }
+          }
+          ''')
+          edit251('MainActivity',[
+          ('    private fun cachedCluePhysicalRows(','''    private fun display252(cw:Crossword,bitmap:Bitmap,key:ClueEditorModel.Key,rows:List<BoxF>):List<BoxF>{
+                  if(rows.isEmpty() || protected251(cw,key))return emptyList()
+                  val n=cw.startNumbers(key.direction).filter{it<key.number}.maxOrNull()?:return rows
+                  val prev=ClueEditorModel.Key(n,key.direction)
+                  return Overlap252.select(bitmap,key,n,cachedCluePhysicalRows(cw,bitmap,prev),rows)
+              }
+          
+              private fun cachedCluePhysicalRows('''),
+          ('val physicalRows=if(usePhysicalRows)effectivePhysicalRows() else emptyList()','val physicalRows=if(usePhysicalRows && !dekelSegments)display252(cw,bitmap,key,effectivePhysicalRows()) else if(usePhysicalRows)effectivePhysicalRows() else emptyList()'),
+          ('preservePhysicalSegments=dekelSegments))','''preservePhysicalSegments=dekelSegments,
+                      displayFilter252={key,rows->if(digital || bitmap==null || dekelSegments || LaishaReviewV225.matchesKey(canonicalIndex.issueKey(cw.puzzleId).orEmpty()))rows else display252(cw,bitmap,key,rows)}))''')])
+          edit251('ClueEditorDialog',[
+          ('private val preservePhysicalSegments:Boolean=false\n)','private val preservePhysicalSegments:Boolean=false,\n    private val displayFilter252:(ClueEditorModel.Key,List<BoxF>)->List<BoxF> = {_,rows->rows}\n)'),
+          ('val physical=if(verified)physicalRows(key) else emptyList()','val physical=if(verified)displayFilter252(key,physicalRows(key)) else emptyList()')])
+          (tests/'Overlap252Test.kt').write_text('''package com.example.hebrewcrossword
+          import org.junit.Test
+          import org.junit.Assert.*
+          import com.example.hebrewcrossword.Overlap252.Ink
+          class Overlap252Test {
+              val top=Ink(100,100,250,120)
+              val bottom=Ink(80,130,255,150)
+              @Test fun previousTail(){assertTrue(Overlap252.duplicate(top,top,bottom))}
+              @Test fun shiftedPadding(){assertTrue(Overlap252.duplicate(Ink(99,101,250,120),top,bottom))}
+              @Test fun ownContinuation(){assertFalse(Overlap252.duplicate(Ink(100,70,250,90),top,bottom))}
+              @Test fun otherColumn(){assertFalse(Overlap252.duplicate(Ink(350,100,500,120),top,bottom))}
+              @Test fun sharedLine(){assertFalse(Overlap252.duplicate(Ink(100,100,180,120),top,bottom))}
+              @Test fun wrapped(){assertFalse(Overlap252.duplicate(top,top,Ink(50,10,180,30)))}
+          }
+          ''')
           for name in ['CleanReviewStore','CleanReviewDialog']:
            code=(src/(name+'.kt')).read_text()
            assert not any(word in code for word in ['CanonicalPuzzleCloud','CanonicalPuzzleIndex','ClueRegionStore','FirebaseDatabase','MainActivity','crossword-library'])
           p=Path('app/build.gradle.kts')
           t=p.read_text()
           assert t.count('versionName = "0.15.240"')==1 and 'versionCode = 390' in t
-          p.write_text(t.replace('versionName = "0.15.240"','versionName = "0.15.251"').replace("versionCode = 390","versionCode = 401"))
+          p.write_text(t.replace('versionName = "0.15.240"','versionName = "0.15.252"').replace("versionCode = 390","versionCode = 402"))
           PY
       - name: Compile regular build and run Claude, series and time budget tests
         shell: bash
         run: |
           set -euo pipefail
           cd "$HIGI_ROOT"
-          gradle --no-daemon --max-workers=2 -PhigiDryBuild=false :app:assembleDebug :app:testDebugUnitTest --tests '*.Crop251Test' --tests '*.Segments250Test' --tests '*.SeriesBatchTest' --tests '*.Shift247Test' --tests '*.Tartey245Test' --tests '*.Clean244Test' --tests '*.LinkedReview243Test' --tests '*.ClaudeQaTest' --tests '*.SeriesPromptTest' --tests '*.AdminAiTimeBudgetV218JUnitTest'
+          gradle --no-daemon --max-workers=2 -PhigiDryBuild=false :app:assembleDebug :app:testDebugUnitTest --tests '*.Overlap252Test' --tests '*.Crop251Test' --tests '*.Segments250Test' --tests '*.SeriesBatchTest' --tests '*.Shift247Test' --tests '*.Tartey245Test' --tests '*.Clean244Test' --tests '*.LinkedReview243Test' --tests '*.ClaudeQaTest' --tests '*.SeriesPromptTest' --tests '*.AdminAiTimeBudgetV218JUnitTest'
           grep -Eq 'HIGI_DRY_BUILD[[:space:]]*=[[:space:]]*false' app/build/generated/source/buildConfig/debug/com/example/hebrewcrossword/BuildConfig.java
           python - <<'PY'
           from pathlib import Path
           import xml.etree.ElementTree as ET
           suites=[ET.parse(f).getroot() for f in Path('app/build/test-results/testDebugUnitTest').glob('TEST-*.xml')]
-          for name in ['Crop251Test','Segments250Test','SeriesBatchTest','Shift247Test','Tartey245Test','Clean244Test','LinkedReview243Test','ClaudeQaTest','SeriesPromptTest','AdminAiTimeBudgetV218JUnitTest']:
+          for name in ['Overlap252Test','Crop251Test','Segments250Test','SeriesBatchTest','Shift247Test','Tartey245Test','Clean244Test','LinkedReview243Test','ClaudeQaTest','SeriesPromptTest','AdminAiTimeBudgetV218JUnitTest']:
               suite,=[s for s in suites if s.get('name','').endswith('.'+name)]
               assert int(suite.get('tests')) >= (11 if name=='ClaudeQaTest' else 1) and not any(int(suite.get(k,'0')) for k in ('skipped','failures','errors'))
               print(name,suite.get('tests'),'passed')
@@ -1678,12 +1755,12 @@ jobs:
           # the distribution APK with the independently verified original key.
           "$signer" verify --print-certs "$apk" > "$RUNNER_TEMP/gradle-signature.txt"
           grep -Ei 'certificate SHA-(1|256) digest:' "$RUNNER_TEMP/gradle-signature.txt" || true
-          signed="$RUNNER_TEMP/Higi-0.15.251.apk"
+          signed="$RUNNER_TEMP/Higi-0.15.252.apk"
           "$signer" sign --ks "$RUNNER_TEMP/higi-original-signing.keystore" \
             --ks-key-alias androiddebugkey --ks-pass pass:android --key-pass pass:android \
             --out "$signed" "$apk"
           "$aapt" dump badging "$signed" > "$RUNNER_TEMP/normal-badging.txt"
-          grep -F "package: name='com.example.hebrewcrossword' versionCode='401' versionName='0.15.251'" "$RUNNER_TEMP/normal-badging.txt"
+          grep -F "package: name='com.example.hebrewcrossword' versionCode='402' versionName='0.15.252'" "$RUNNER_TEMP/normal-badging.txt"
           "$aapt" dump permissions "$signed" > "$RUNNER_TEMP/normal-permissions.txt"
           grep -F 'android.permission.INTERNET' "$RUNNER_TEMP/normal-permissions.txt"
           "$signer" verify --verbose --print-certs "$signed" > "$RUNNER_TEMP/normal-signature.txt" 2>&1
@@ -1730,7 +1807,7 @@ jobs:
           eYK5C/8hXyWwiFN3/DcW+/YVOFB2TEZlDQ==
           -----END CERTIFICATE-----
           PEM
-          apk=Higi-0.15.251.apk
+          apk=Higi-0.15.252.apk
           sha256sum "$apk" | tee sealed/SHA256SUMS.txt
           openssl cms -encrypt -binary -aes256 -in "$apk" -outform DER -out sealed/higi.p7m recipient.crt
           test -s sealed/higi.p7m
@@ -1738,7 +1815,7 @@ jobs:
       - name: Keep encrypted candidate output only
         uses: actions/upload-artifact@v4
         with:
-          name: Higi-251-sealed
+          name: Higi-252-sealed
           path: ${{ runner.temp }}/sealed/
           compression-level: 0
           if-no-files-found: error
