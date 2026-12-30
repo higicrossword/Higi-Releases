@@ -1691,8 +1691,8 @@ jobs:
           import org.junit.Assert.*
           import com.example.hebrewcrossword.Overlap252.Ink
           class Overlap252Test {
-              val top=Ink(100,100,250,120)
-              val bottom=Ink(80,130,255,150)
+              private val top=Ink(100,100,250,120)
+              private val bottom=Ink(80,130,255,150)
               @Test fun previousTail(){assertTrue(Overlap252.duplicate(top,top,bottom))}
               @Test fun shiftedPadding(){assertTrue(Overlap252.duplicate(Ink(99,101,250,120),top,bottom))}
               @Test fun ownContinuation(){assertFalse(Overlap252.duplicate(Ink(100,70,250,90),top,bottom))}
