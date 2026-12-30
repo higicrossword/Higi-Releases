@@ -46,6 +46,66 @@ def build(archive, workflow, compiler, output):
             if name == "Segments250":
                 code = code.split("    fun refine(")[0] + "\n}"
             (d / (name + ".kt")).write_text(code)
+        # Compile the application's own wire key and signature methods for QA.
+        for name in ("PressReaderClueText", "PressReaderBidiFallback"):
+            (entry,) = [
+                k
+                for k in z.namelist()
+                if k.endswith("/pressreaderengine/" + name + ".kt")
+            ]
+            (d / (name + ".kt")).write_bytes(z.read(entry))
+        (d / "Article.kt").write_text("""
+package com.example.hebrewcrossword.pressreaderengine
+object Article {
+    @JvmStatic fun main(args: Array<String>) {
+        val input=System.`in`.bufferedReader()
+        val expected=input.readLine().split(",").map { it.toInt() }
+        val raw=input.readText()
+        val rows=runCatching { PressReaderClueText.parse(raw).also { parsed -> require(parsed.map { it.number }==expected) } }
+            .getOrElse { PressReaderBidiFallback.parse(raw).items }
+        require(rows.map { it.number }==expected)
+        for (row in rows) println(row.number.toString()+" "+row.text)
+    }
+}
+""")
+        methods = []
+        for file, start, end in [
+            ("SharingCodec", "    fun key(number:", "    fun cellId("),
+            ("AnswerChecking", "    fun signature(cw:", "    fun check(cw:"),
+        ]:
+            (entry,) = [
+                k
+                for k in z.namelist()
+                if k.endswith(
+                    "/app/src/main/java/com/example/hebrewcrossword/" + file + ".kt"
+                )
+            ]
+            source = z.read(entry).decode()
+            pos = source.index(start)
+            methods.append(source[pos : source.index(end, pos)])
+        (d / "WireCheck.kt").write_text(
+            "package com.example.hebrewcrossword\nimport java.security.MessageDigest\nobject WireCheck {\n"
+            + "\n".join(methods)
+            + """
+    @JvmStatic fun main(args: Array<String>) {
+        for (line in System.`in`.bufferedReader().lineSequence()) {
+            val (rows,cols,blocked,digest,names)=line.split(" ")
+            val cells=blocked.chunked(cols.toInt()).map { row ->
+                row.map { Cell(it=='#') }.toMutableList()
+            }.toMutableList()
+            val cw=Crossword(rows.toInt(),cols.toInt(),cells)
+            cw.assignNumbers()
+            require(signature(cw)==digest)
+            val expected=Direction.entries.flatMap { d -> cw.startNumbers(d).map { key(it,d) } }
+            val actual=names.split(",")
+            require(actual.size==expected.size && actual.toSet()==expected.toSet())
+            actual.forEach { requireNotNull(parseKey(it)) }
+            println("ok")
+        }
+    }
+}
+"""
+        )
         cmd = ["kotlinc", "-include-runtime"]
         if compiler:
             cmd = [

@@ -95,3 +95,42 @@ Add `--phone /private/log.txt` to audit to compare dimensions and clue counts
 for matching successful SERIES_QA records. Missing candidates are reported
 separately from structural failures. A zero exit status is not publication approval.
 Neither command writes to the source database or distributes results.
+
+## Private text drafts
+
+Rebuild the helper with the updated build_engine.py first. Use the same scan snapshot
+and review directory as above. Pick a fresh private directory for drafts.
+
+```sh
+drafts="$HOME/.local/state/higi-drafts-$(date +%s)"
+python decode.py --review "$out" --tessdata "$TESSDATA_DIR" --output "$drafts" --state "$state" --engine engine.jar
+python check_drafts.py --review "$out" --drafts "$drafts" --state "$state" --engine engine.jar
+```
+
+The optional state and engine pair enables publisher text on matching Sechel
+HTML and PressReader articles. Run audit.py first to check coverage. The Kotlin
+PressReader reader must reproduce the expected number sequence or retry with
+the BiDi parser. The remaining pages use local Hebrew Tesseract. A grid-only
+image is a cross-check of the corresponding page and has no independent crops.
+Without that page this stage cannot generate an article-only draft.
+
+For offline simulation, supply `--replay /private/responses` with a subdirectory
+named after each review input directory and UTF-8 files named MODEL.json.
+Replay accepts the Worker across/down clue arrays or a Gemini STOP candidate
+containing JSON horizontal/vertical text arrays. The chain tries Claude Low,
+Gemini Flash, GPT Sol and Gemini Lite in application order. Unusable or missing
+fixtures advance to the next step. Exhaustion returns to local OCR. The transport
+has no live client, credentials or API activation. Request builders are unverified
+against live endpoints. Tests exercise fixtures only.
+
+The SQLite drafts table stores one JSON document per visual input. Every record
+is for review. Check missing, warnings, source and attempts. Linked clues require
+manual interpretation. Candidate fields follow the canonical grid and text
+subset. Unresolved issue keys stay null. The local title is a placeholder.
+No edit revisions, trusted crop evidence, attribution or publication state are
+manufactured. Keep the original review folder alongside drafts for geometry.
+The checker uses Kotlin start numbers, key codec and grid signature methods.
+It does not emulate Firebase, test an Android import or certify text accuracy.
+The publisher comparison only measures Hebrew letters and is independent only
+when the tested text came from another source. To measure raw OCR omit both
+state and engine from decode.py and still pass them to check_drafts.py.

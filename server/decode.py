@@ -1,0 +1,387 @@
+"""Offline text drafts and replay-only provider chain. No network transport."""
+
+import argparse
+import hashlib
+import json
+import re
+import sqlite3
+import subprocess
+import tempfile
+from pathlib import Path
+
+from PIL import Image, ImageOps
+
+from analyze import exclusive, keys
+
+MODELS = ("claude-sonnet-5-6", "gemini-3.8-flash", "gpt-6-sol", "gemini-3.5-flash-lite")
+
+
+def local_text(folder, result, tessdata):
+    names = list(result["segments"])
+    if not names:
+        return {}
+    with tempfile.TemporaryDirectory() as tmp:
+        paths = []
+        for k in names:
+            parts = []
+            for n in range(len(result["segments"][k])):
+                with Image.open(folder / f"{k}-{n}.png") as image:
+                    parts.append(image.convert("L"))
+            w = max(p.width for p in parts)
+            h = sum(p.height + 5 for p in parts)
+            sheet = Image.new("L", (w, h), 255)
+            y = 0
+            for p in parts:
+                sheet.paste(p, (w - p.width, y))
+                y += p.height + 5
+            path = Path(tmp) / f"{k}.png"
+            factor = min(3, 2100 / w, 1500 / h)
+            sheet = sheet.resize(
+                (round(w * factor), round(h * factor)), Image.Resampling.LANCZOS
+            )
+            ImageOps.expand(sheet, border=20, fill=255).save(path)
+            paths.append(str(path))
+        index = Path(tmp) / "list.txt"
+        index.write_text("\n".join(paths) + "\n")
+        raw = subprocess.run(
+            [
+                "tesseract",
+                index,
+                "stdout",
+                "--tessdata-dir",
+                tessdata,
+                "-l",
+                "heb",
+                "--psm",
+                "6",
+            ],
+            capture_output=True,
+            check=True,
+            timeout=100,
+        ).stdout.decode()
+        pages = raw.split("\f")
+        if len(pages) == len(names) + 1 and not pages[-1].strip():
+            pages.pop()
+        out = {}
+        for k, text in zip(names, pages, strict=True):
+            value = " ".join(text.split())
+            value = re.sub(r"^\d{1,2}[.,]\s*", "", value)
+            if not re.search("[א-ת]", value) and len(result["segments"][k]) == 1:
+                raw_line = subprocess.run(
+                    [
+                        "tesseract",
+                        folder / f"{k}-0.png",
+                        "stdout",
+                        "--tessdata-dir",
+                        tessdata,
+                        "-l",
+                        "heb",
+                        "--psm",
+                        "7",
+                    ],
+                    capture_output=True,
+                    check=True,
+                    timeout=15,
+                ).stdout.decode()
+                value = re.sub(r"^\d{1,2}[.,]\s*", "", " ".join(raw_line.split()))
+            if re.search("[א-ת]", value):
+                out[k] = value
+        return out
+
+
+def request(model, expected, page):
+    import base64
+
+    image = base64.b64encode(page).decode("ascii")
+    numbers = {d: [int(k[1:]) for k in ks] for d, ks in expected.items()}
+    if model not in MODELS:
+        raise ValueError("model")
+    if model.startswith("gemini"):
+        prompt = (
+            "Transcribe Hebrew crossword clues only. Preserve printed annotations and numerical lengths in text. "
+            "Return JSON with horizontal and vertical arrays of objects with number and text. "
+            "No answers or coordinates. Required numbers: "
+            + json.dumps({"horizontal": numbers["H"], "vertical": numbers["V"]})
+        )
+        return {
+            "contents": [
+                {
+                    "parts": [
+                        {"text": prompt},
+                        {"inline_data": {"mime_type": "image/png", "data": image}},
+                    ]
+                }
+            ],
+            "generationConfig": {"responseMimeType": "application/json"},
+        }
+    return {
+        "language": "he",
+        "readingDirection": "rtl",
+        "images": ["data:image/png;base64," + image],
+        "acrossNumbers": numbers["H"],
+        "downNumbers": numbers["V"],
+        "model": model,
+        "reasoningEffort": "low",
+        "diagnosticModelOverride": model == MODELS[0],
+        "decodeFormat": "exact-clue-keys-text-v1",
+        "geometry": False,
+    }
+
+
+def parts(value):
+    if not isinstance(value, str) or not re.fullmatch(
+        r"\(?\s*\d{1,2}(?:\s*,\s*\d{1,2})*\s*\)?", value
+    ):
+        raise ValueError("length")
+    nums = [int(x) for x in re.findall(r"\d+", value)]
+    if any(n < 1 or n > 40 for n in nums):
+        raise ValueError("range")
+    return nums
+
+
+def parse_response(model, expected, body):
+    if (
+        not isinstance(body, dict)
+        or body.get("model", model) != model
+        or "error" in body
+    ):
+        raise ValueError("provider")
+    gem = model.startswith("gemini")
+    if gem:
+        item = body["candidates"][0]
+        if item["finishReason"] != "STOP":
+            raise ValueError("incomplete")
+        body = json.loads(
+            "".join(p["text"] for p in item["content"]["parts"] if not p.get("thought"))
+        )
+    fields = ["horizontal", "vertical"] if gem else ["across", "down"]
+    out = {}
+    for d, field in zip("HV", fields, strict=True):
+        for row in body[field]:
+            n = row["number"]
+            k = d + str(n)
+            if type(n) != int or k not in expected[d] or k in out:
+                raise ValueError("key")
+            value = row["text" if gem else "clue"]
+            if (
+                not isinstance(value, str)
+                or not re.search("[א-ת]", value)
+                or len(value) > 4000
+            ):
+                raise ValueError("text")
+            value = re.sub(r"^\s*" + str(n) + r"[.)]\s*", "", value).strip()
+            inline = re.search(r"\([0-9, ]+\)\s*$", value)
+            numeric = parts(inline.group()) if inline else None
+            if row.get("length"):
+                printed = parts(row["length"])
+                if numeric and numeric != printed:
+                    raise ValueError("conflict")
+                if not numeric:
+                    value += " (" + ",".join(map(str, printed)) + ")"
+                numeric = printed
+            if row.get("lengthRtl") and parts(row["lengthRtl"])[::-1] != numeric:
+                raise ValueError("rtl")
+            if not numeric and not re.search(r"(?:ראה|ראו|ר[׳'])\s*\d+", value):
+                raise ValueError("missing_length")
+            out[k] = value
+    if set(out) != set(expected["H"] + expected["V"]):
+        raise ValueError("incomplete")
+    return out
+
+
+def slots(rows):
+    lengths = {}
+    n = 0
+
+    def white(y, x):
+        return 0 <= y < len(rows) and 0 <= x < len(rows[0]) and rows[y][x] == "."
+
+    for y, row in enumerate(rows):
+        for x in reversed(range(len(row))):
+            starts = {}
+            for direction, dy, dx in (("H", 0, -1), ("V", 1, 0)):
+                if white(y - dy, x - dx):
+                    continue
+                size = 0
+                while white(y + dy * size, x + dx * size):
+                    size += 1
+                if size > 1:
+                    starts[direction] = size
+            if starts:
+                n += 1
+            for direction, size in starts.items():
+                lengths[direction + str(n)] = size
+    return lengths
+
+
+def warnings(text, lengths):
+    flags = {}
+    for k, s in text.items():
+        if re.search(r"(?:ראה|ראו|ר[׳']|עם)\s*\d+", s):
+            flags[k] = "linked_review"
+            continue
+        ending = re.search(r"\(\s*\d{1,2}(?:\s*,\s*\d{1,2})*\s*\)\s*[.;]?\s*$", s)
+        if not ending:
+            flags[k] = "missing_length"
+        elif sum(map(int, re.findall(r"\d+", ending.group()))) != lengths[k]:
+            flags[k] = "length_mismatch"
+    return flags
+
+
+def chain(expected, page, transport, lengths):
+    attempts = []
+    for model in MODELS:
+        try:
+            reply = transport(model, request(model, expected, page))
+            values = parse_response(model, expected, reply)
+            if any(v != "linked_review" for v in warnings(values, lengths).values()):
+                raise ValueError("grid_length")
+        except (ValueError, TypeError, IndexError, KeyError, TimeoutError):
+            attempts.append([model, "rejected"])
+            continue
+        return values, attempts + [[model, "accepted"]]
+    return {}, attempts
+
+
+DATED = {
+    "GUEST_AVISHAI",
+    "ISRAEL_HAYOM_BIRMAN",
+    "TARTEY_DEKEL",
+    "HAFUCH_DEKEL",
+    "MAARIV_ODED_ROZEN",
+    "LAISHA_DEKEL",
+    "YEDIOTH_MONDAY_DEKEL",
+    "YEDIOTH_WEDNESDAY_DEKEL",
+    "MAKOR_RISHON",
+}
+
+
+def payload(result, text):
+    rows = result["grid"]["rows"]
+    h, w = len(rows), len(rows[0])
+    if not (
+        3 <= h <= 40
+        and 3 <= w <= 40
+        and all(len(row) == w and set(row) <= {".", "#"} for row in rows)
+    ):
+        raise ValueError("grid")
+    expected = keys(rows)
+    if not text or set(text) != set(expected["H"] + expected["V"]):
+        raise ValueError("incomplete")
+    blocked = "".join(rows)
+    issue = result["issue"]
+    series, number = issue.split(":", 1)
+    known = series in DATED and bool(re.fullmatch("[0-9]{8}", number))
+    return {
+        "schema": 1,
+        "parserSchema": 2,
+        "rows": h,
+        "cols": w,
+        "blocked": blocked,
+        "gridSignature": hashlib.sha256(f"{h}x{w}:{blocked}".encode()).hexdigest(),
+        "issueKey": issue if known else None,
+        "title": issue,
+        "revision": 1,
+        "answers": {},
+        "clues": {k[0] + "_" + k[1:]: v for k, v in text.items()},
+    }
+
+
+def process(folder, tessdata, replay, official):
+    r = json.loads((folder / "result.json").read_text())
+    if r["grid_only"]:
+        return None
+    expected = keys(r["grid"]["rows"])
+    if (
+        r["keys"] != expected
+        or exclusive(r["segments"], {}) != r["segments"]
+        or not r["segments"].keys() <= set(expected["H"] + expected["V"])
+    ):
+        raise ValueError("invalid segmentation")
+    attempts = []
+    text = {}
+    if replay and r["issue"] not in official:
+
+        def read(model, _request):
+            path = replay / folder.name / (model + ".json")
+            if not path.exists():
+                raise KeyError("no replay")
+            return json.loads(path.read_text())
+
+        text, attempts = chain(
+            expected, (folder / "page.png").read_bytes(), read, slots(r["grid"]["rows"])
+        )
+    source = "replay" if text else "tesseract"
+    if r["issue"] in official:
+        source = "publisher"
+        text = {k.replace("_", ""): v for k, v in official[r["issue"]].items()}
+    if not text:
+        text = local_text(folder, r, tessdata)
+    missing = sorted(set(expected["H"] + expected["V"]) - text.keys())
+    return {
+        "review": True,
+        "warnings": warnings(text, slots(r["grid"]["rows"])),
+        "source": source,
+        "attempts": attempts,
+        "missing": missing,
+        "partial": text if missing else {},
+        "issue": r["issue"],
+        "hash": r["hash"],
+        "candidate": None if missing else payload(r, text),
+    }
+
+
+def run(review, output, tessdata, replay=None, state=None, engine=None):
+    from check_drafts import inventory, publisher
+
+    official = {}
+    if bool(state) != bool(engine):
+        raise ValueError("supply both state and engine")
+    if state:
+        meta, refs = inventory(review, state)
+        for issue in meta.keys() & refs.keys():
+            try:
+                official[issue] = publisher(engine, *meta[issue], refs[issue])
+            except (ValueError, IndexError, KeyError, subprocess.SubprocessError):
+                print(issue, "publisher rejected")
+    output.mkdir(mode=0o700, parents=True, exist_ok=False)
+    db = sqlite3.connect(output / "drafts.db")
+    failed = 0
+    try:
+        db.execute(
+            "CREATE TABLE drafts(input_id TEXT PRIMARY KEY, draft TEXT NOT NULL)"
+        )
+        for path in sorted(review.glob("*/result.json")):
+            try:
+                item = process(path.parent, tessdata, replay, official)
+                if item is None:
+                    continue
+                with db:
+                    db.execute(
+                        "INSERT INTO drafts VALUES(?,?)",
+                        (path.parent.name, json.dumps(item, ensure_ascii=False)),
+                    )
+                print(item["issue"], item["source"], len(item["missing"]), flush=True)
+                failed += bool(item["missing"])
+            except (
+                OSError,
+                ValueError,
+                KeyError,
+                TypeError,
+                IndexError,
+                subprocess.SubprocessError,
+            ) as exc:
+                print(path.parent.name, "failed", type(exc).__name__, flush=True)
+                failed += 1
+        return int(bool(failed or not db.total_changes))
+    finally:
+        db.close()
+
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser()
+    for opt in ("review", "output", "tessdata", "replay", "state", "engine"):
+        p.add_argument(
+            "--" + opt, type=Path, required=opt in ("review", "output", "tessdata")
+        )
+    raise SystemExit(run(**vars(p.parse_args())))
