@@ -1,4 +1,4 @@
-name: Higi 0.15.250 - Isolated clean review encrypted candidate
+name: Higi 0.15.251 - Isolated clean review encrypted candidate
 on:
   push:
     branches: ['qa/v240-claude-admin']
@@ -1565,16 +1565,139 @@ jobs:
           p.write_text(s)
           (src/'Segments250.kt').write_text('package com.example.hebrewcrossword\n\nimport android.graphics.Bitmap\nimport android.graphics.PointF\nimport kotlin.math.ceil\nimport kotlin.math.floor\n\ninternal object Segments250 {\n    // Split only at clear horizontal gutters. Never discard an isolated ink\n    // band (punctuation, niqqud, or a short continuation): reject instead.\n    fun split(w:Int,h:Int,read:(Int,IntArray)->Unit):List<BoxF> {\n        if(w<24 || h<26 || w.toLong()*h>2500000L)return emptyList()\n        val row=IntArray(w)\n        val left=IntArray(h){w}\n        val right=IntArray(h)\n        var ink=0\n        for(y in 0 until h){\n            read(y,row)\n            for(x in row.indices){\n                val c=row[x]\n                if((c ushr 24)>100 && (c ushr 16 and 255)*3+(c ushr 8 and 255)*6+(c and 255)<1870){\n                    left[y]=minOf(left[y],x);right[y]=x+1;ink++\n                }\n            }\n        }\n        if(ink>w*h*.55)return emptyList()\n        val runs=mutableListOf<IntRange>()\n        var first=-1\n        var last=-1\n        for(y in 0 until h)if(right[y]>0){\n            if(first<0)first=y\n            else if(y-last>=3){runs.add(first..last);first=y}\n            last=y\n        }\n        if(first>=0)runs.add(first..last)\n        if(runs.size !in 2..12)return emptyList()\n        val sizes=runs.map{it.last-it.first+1}\n        val median=sizes.sorted()[sizes.size/2]\n        if(sizes.any{it<10 || it*2<median || it>median*1.8})return emptyList()\n        if(runs.zipWithNext().any{(a,b)->b.first-a.last>median*1.5})return emptyList()\n        val boxes=mutableListOf<BoxF>()\n        for((i,r) in runs.withIndex()){\n            val l=r.minOf{left[it]};val end=r.maxOf{right[it]}\n            if(end-l<12)return emptyList()\n            val pad=maxOf(4,median/4)\n            val top=if(i==0)0 else (runs[i-1].last+1+r.first)/2\n            val bottom=if(i==runs.lastIndex)h else (r.last+1+runs[i+1].first)/2\n            if(bottom-top<12)return emptyList()\n            val x0=(l-pad).coerceAtLeast(0).coerceAtMost(w-24)\n            val x1=(end+pad).coerceIn(x0+24,w)\n            boxes.add(BoxF(x0.toFloat(),top.toFloat(),x1.toFloat(),bottom.toFloat()))\n        }\n        return boxes\n    }\n\n    fun pixels(source:Bitmap,rows:List<BoxF>):List<BoxF>{\n        val b=rows.singleOrNull()?:return rows\n        if(b.height<26f || source.isRecycled)return rows\n        return runCatching{\n            val x=floor(b.left).toInt().coerceAtLeast(0)\n            val y=floor(b.top).toInt().coerceAtLeast(0)\n            val w=ceil(b.right).toInt().coerceAtMost(source.width)-x\n            val h=ceil(b.bottom).toInt().coerceAtMost(source.height)-y\n            split(w,h){i,a->source.getPixels(a,0,w,x,y+i,w,1)}.map{\n                BoxF(maxOf(b.left,x+it.left),maxOf(b.top,y+it.top),\n                     minOf(b.right,x+it.right),minOf(b.bottom,y+it.bottom))\n            }.ifEmpty{rows}\n        }.getOrDefault(rows)\n    }\n\n    fun refine(source:Bitmap,crossword:Crossword,grid:List<PointF>?,base:LocalOcrCropPass.Result):LocalOcrCropPass.Result{\n        val w=source.width;val h=source.height\n        val updated=base.trusted.mapValues{(_,g)->\n            if(g.evidence!=ClueGeometryEvidence.LOCAL_OCR_ANCHORED || g.lines.size!=1 || g.anchor!=null)return@mapValues g\n            val b=g.lines.single()\n            val pieces=pixels(source,listOf(BoxF(b.left*w,b.top*h,b.right*w,b.bottom*h)))\n            if(pieces.size<2)return@mapValues g\n            val candidate=g.copy(lines=pieces.map{BoxF(it.left/w,it.top/h,it.right/w,it.bottom/h)})\n            if(ClueRegionValidation.validateGeometryNormalized(candidate,w,h,grid).usable)candidate else g\n        }\n        val counts=Direction.entries.flatMap{dir->crossword.startNumbers(dir).map{n->\n            val g=updated[ClueEditorModel.Key(n,dir)]\n            (if(dir==Direction.HORIZONTAL)"H" else "V")+n+"="+(g?.lines?.size?.coerceAtLeast(1)?:0)\n        }}\n        DebugLog.i("OCR_SEGMENTS","segments="+counts.joinToString(","))\n        return base.copy(trusted=updated)\n    }\n}\n')
           (tests/'Segments250Test.kt').write_text('package com.example.hebrewcrossword\nimport org.junit.Test\nimport org.junit.Assert.*\nclass Segments250Test {\n    private fun scan(vararg rows:IntRange)=Segments250.split(140,90){y,a->\n        a.fill(-1)\n        rows.forEachIndexed{i,r->if(y in r)for(x in (i*20+5)..130 step 2)a[x]=0xff222222.toInt()}\n    }\n    @Test fun single(){assertTrue(scan(2..25).isEmpty())}\n    @Test fun empty(){assertTrue(scan().isEmpty())}\n    @Test fun isolatedMark(){assertTrue(scan(2..18,23..24,30..48).isEmpty())}\n    @Test fun touching(){assertTrue(scan(3..24,26..46).isEmpty())}\n    @Test fun largeGap(){assertTrue(scan(2..20,62..83).isEmpty())}\n    @Test fun preserveInk(){\n        val b=scan(1..20,25..43,49..69)\n        assertEquals(3,b.size)\n        assertTrue(b.zipWithNext().all{(a,c)->a.bottom==c.top && a.left<c.left})\n        listOf(1..20,25..43,49..69).forEachIndexed{i,r->\n            assertTrue(b[i].top<=r.first && b[i].bottom>r.last && b[i].right>130 && b[i].left<=i*20+5)\n        }\n    }\n    @Test fun two(){assertEquals(2,scan(0..35,40..89).size)}\n    @Test fun denseBands(){assertTrue(Segments250.split(140,90){y,a->a.fill(if(y in 36..39)-1 else 0xff222222.toInt())}.isEmpty())}\n    @Test fun oversized(){assertTrue(Segments250.split(4000,4000){_,_->error("read")}.isEmpty())}\n}\n')
+          def edit251(name,changes):
+              p=src/(name+'.kt')
+              s=p.read_text()
+              for a,b in changes:
+                  assert s.count(a)==1,(name,a[:55],s.count(a))
+                  s=s.replace(a,b)
+              p.write_text(s)
+          (src/'Crop251.kt').write_text(r'''package com.example.hebrewcrossword
+          internal object Crop251 {
+              fun protectedCrop(local:Boolean, edited:Boolean, manual:Boolean)=local || edited || manual
+              private val bidi=Regex("[\\u200E\\u200F\\u061C\\u202A-\\u202E\\u2066-\\u2069]")
+              fun normalize(text:String,n:Int):String {
+                  val clean=text.replace(bidi,"").replace('\u00a0',' ').trim()
+                  return if(clean in listOf("$n.", "$n:", "$n．", "$n。")) n.toString() else clean
+              }
+          }
+          ''')
+          edit251('MainActivity',[
+          ('    private fun cachedCluePhysicalRows(','''    private fun protected251(cw:Crossword,key:ClueEditorModel.Key):Boolean {
+                  val state=canonicalForEditor?.takeIf{it.first==cw.puzzleId}?.second
+                  return Crop251.protectedCrop(clueRegionStore.hasManualOverride(cw.puzzleId,key),
+                      state?.clueRegionEditRevisions?.containsKey(key)==true,
+                      state?.clueRegionEvidence?.get(key)==ClueGeometryEvidence.MANUAL.wire)
+              }
+          
+              private fun cachedCluePhysicalRows('''),
+          ('if(clueRegionStore.hasManualOverride(cw.puzzleId,key))return emptyList()\n        val persisted','if(protected251(cw,key))return emptyList()\n        val persisted'),
+          ('val snappedRows=if(dekelSegments || clueRegionStore.hasManualOverride(cw.puzzleId,key))','val snappedRows=if(dekelSegments || protected251(cw,key))'),
+          ('fun effectivePhysicalRows():List<BoxF> = snappedRows[key]', 'fun effectivePhysicalRows():List<BoxF> = if(protected251(cw,key)) emptyList() else snappedRows[key]'),
+          ('if(dekelSegments && bitmap!=null)cachedCluePhysicalRows(cw,bitmap,key)\n                else printedRows(key)','if(digital) printedRows(key) else if(bitmap!=null) cachedCluePhysicalRows(cw,bitmap,key) else emptyList()')])
+          edit251('ClueEditorDialog',[
+          ('val dekelRows=if(preservePhysicalSegments)physicalRows(key) else emptyList()', 'val dekelRows=physicalRows(key)'),
+          ('data class PaddedRows(val bitmap:Bitmap,val focus:BoxF)','data class PaddedRows(val bitmap:Bitmap,val focus:BoxF,val count:Int=1)'),
+          ('return PaddedRows(out,focus)','return PaddedRows(out,focus,rows.size)'),
+          ('rowPairBitmap=prepared.bitmap.takeIf','''DebugLog.i("CLUE_RENDER","number=${entry.key.number} dir=${entry.key.direction} storedRows=${physicalRows.size} segments=${if(hasExact250)prepared.count else 0} verified=$hasExact250")
+                      rowPairBitmap=prepared.bitmap.takeIf'''),
+          ('manual=true segments=1 refreshed=true','number=${entry.key.number} dir=${entry.key.direction} manual=true segments=1 refreshed=true')])
+          edit251('HigiLocalOcrCropEngine',[
+          ('val r=OcrNumberAnchorRecoveryV042.recover(e.key,lines,same,w,h,hintIds)','''val original251=OcrNumberAnchorRecoveryV042.recover(e.key,lines,same,w,h,hintIds)
+                      val r=if(original251.rect==null && original251.status=="NO_SAFE_NUMBER_ANCHOR" &&
+                          k.number==crossword.startNumbers(k.direction).maxOrNull()){
+                          val clean251=lines.map{it.copy(text=Crop251.normalize(it.text,k.number))}
+                          val retry=if(clean251==lines) original251 else OcrNumberAnchorRecoveryV042.recover(e.key,clean251,same,w,h,hintIds)
+                          DebugLog.i("OCR_LAST","key=${e.key} normalized=${clean251!=lines} status=${retry.status} number=${retry.numberEvidence} direction=${retry.directionEvidence}")
+                          retry
+                      }else original251''')])
+          (tests/'Crop251Test.kt').write_text(r'''package com.example.hebrewcrossword
+          import org.junit.Test
+          import org.junit.Assert.*
+          class Crop251Test {
+              @Test fun manualPriority(){
+                  for(i in 0..7) assertEquals(i!=0,Crop251.protectedCrop((i and 1)!=0,(i and 2)!=0,(i and 4)!=0))
+              }
+              @Test fun rtl(){assertEquals("21",Crop251.normalize("\u200f21.\u200e",21))}
+              @Test fun different(){assertEquals("12.",Crop251.normalize("12.",21))}
+              @Test fun length(){assertEquals("(17)",Crop251.normalize("(17)",17))}
+              @Test fun attached(){assertEquals("17. abc",Crop251.normalize("17. abc",17))}
+          }
+          ''')
           for name in ['CleanReviewStore','CleanReviewDialog']:
            code=(src/(name+'.kt')).read_text()
            assert not any(word in code for word in ['CanonicalPuzzleCloud','CanonicalPuzzleIndex','ClueRegionStore','FirebaseDatabase','MainActivity','crossword-library'])
           p=Path('app/build.gradle.kts')
           t=p.read_text()
           assert t.count('versionName = "0.15.240"')==1 and 'versionCode = 390' in t
-          p.write_text(t.replace('versionName = "0.15.240"','versionName = "0.15.250"').replace("versionCode = 390","versionCode = 400"))
+          p.write_text(t.replace('versionName = "0.15.240"','versionName = "0.15.251"').replace("versionCode = 390","versionCode = 401"))
+          PY
+      - name: Compile regular build and run Claude, series and time budget tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$HIGI_ROOT"
+          gradle --no-daemon --max-workers=2 -PhigiDryBuild=false :app:assembleDebug :app:testDebugUnitTest --tests '*.Crop251Test' --tests '*.Segments250Test' --tests '*.SeriesBatchTest' --tests '*.Shift247Test' --tests '*.Tartey245Test' --tests '*.Clean244Test' --tests '*.LinkedReview243Test' --tests '*.ClaudeQaTest' --tests '*.SeriesPromptTest' --tests '*.AdminAiTimeBudgetV218JUnitTest'
+          grep -Eq 'HIGI_DRY_BUILD[[:space:]]*=[[:space:]]*false' app/build/generated/source/buildConfig/debug/com/example/hebrewcrossword/BuildConfig.java
+          python - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          suites=[ET.parse(f).getroot() for f in Path('app/build/test-results/testDebugUnitTest').glob('TEST-*.xml')]
+          for name in ['Crop251Test','Segments250Test','SeriesBatchTest','Shift247Test','Tartey245Test','Clean244Test','LinkedReview243Test','ClaudeQaTest','SeriesPromptTest','AdminAiTimeBudgetV218JUnitTest']:
+              suite,=[s for s in suites if s.get('name','').endswith('.'+name)]
+              assert int(suite.get('tests')) >= (11 if name=='ClaudeQaTest' else 1) and not any(int(suite.get(k,'0')) for k in ('skipped','failures','errors'))
+              print(name,suite.get('tests'),'passed')
+          PY
+      - name: Verify certificate and sign only the regular APK
+        shell: bash
+        env:
+          HIGI_KEYSTORE_B64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_B64 }}
+        run: |
+          set -euo pipefail
+          cd "$HIGI_ROOT"
+          trap 'rm -f "$RUNNER_TEMP/higi-original-signing.keystore"' EXIT
+          umask 077
+          test -n "$HIGI_KEYSTORE_B64"
+          key="$RUNNER_TEMP/higi-original-signing.keystore"
+          printf '%s' "$HIGI_KEYSTORE_B64" | base64 -d > "$key"
+          test "$(stat -c %s "$key")" -ge 512
+          chmod 600 "$key"
+          # Validate the actual secret certificate before using it to sign anything.
+          keytool -exportcert -alias androiddebugkey -keystore "$key" -storepass android -file "$RUNNER_TEMP/higi-signing-cert.der"
+          printf '%s  %s\n' '3d3045b10214de7fdc3f08c254a3475d95fa2294cd8fcfa5afcb768f46735599' "$RUNNER_TEMP/higi-signing-cert.der" | sha256sum -c -
+          printf '%s  %s\n' 'c9f40fd08139e01093f871672b703ec6d37d403d' "$RUNNER_TEMP/higi-signing-cert.der" | sha1sum -c -
+          unset HIGI_KEYSTORE_B64
+          apk="app/build/outputs/apk/debug/app-debug.apk"
+          test -s "$apk"
+          config="app/build/generated/source/buildConfig/debug/com/example/hebrewcrossword/BuildConfig.java"
+          grep -Eq 'HIGI_DRY_BUILD\s*=\s*false' "$config"
+          sdk="$ANDROID_HOME"
+          aapt="$(find "$sdk/build-tools" -name aapt -type f | sort -V | tail -1)"
+          signer="$(find "$sdk/build-tools" -name apksigner -type f | sort -V | tail -1)"
+          # Gradle can select a different debug keystore on Linux. Explicitly sign
+          # the distribution APK with the independently verified original key.
+          "$signer" verify --print-certs "$apk" > "$RUNNER_TEMP/gradle-signature.txt"
+          grep -Ei 'certificate SHA-(1|256) digest:' "$RUNNER_TEMP/gradle-signature.txt" || true
+          signed="$RUNNER_TEMP/Higi-0.15.251.apk"
+          "$signer" sign --ks "$RUNNER_TEMP/higi-original-signing.keystore" \
+            --ks-key-alias androiddebugkey --ks-pass pass:android --key-pass pass:android \
+            --out "$signed" "$apk"
+          "$aapt" dump badging "$signed" > "$RUNNER_TEMP/normal-badging.txt"
+          grep -F "package: name='com.example.hebrewcrossword' versionCode='401' versionName='0.15.251'" "$RUNNER_TEMP/normal-badging.txt"
+          "$aapt" dump permissions "$signed" > "$RUNNER_TEMP/normal-permissions.txt"
+          grep -F 'android.permission.INTERNET' "$RUNNER_TEMP/normal-permissions.txt"
+          "$signer" verify --verbose --print-certs "$signed" > "$RUNNER_TEMP/normal-signature.txt" 2>&1
+          python - "$RUNNER_TEMP/normal-signature.txt" <<'PY'
+          import re,sys
+          from pathlib import Path
+          s=Path(sys.argv[1]).read_text()
+          for bits,want in [('256','3d3045b10214de7fdc3f08c254a3475d95fa2294cd8fcfa5afcb768f46735599'),('1','c9f40fd08139e01093f871672b703ec6d37d403d')]:
+              vals={m.replace(':','').lower() for m in re.findall(r'(?im)^.*?\bcertificate\s+SHA-?'+bits+r'\s+digest\s*:\s*([0-9a-f:]+)\s*$',s)}
+              print('QA_SIGNED_CERT_SHA'+bits,sorted(vals))
+              assert vals=={want},'INSTALLED_APP_CERTIFICATE_MISMATCH_SHA'+bits
           PY
 
-      - name: Encrypt crop source review for the requesting administrator
+      - name: Encrypt verified APK for the requesting administrator
         shell: bash
         run: |
           set -euo pipefail
@@ -1607,10 +1730,7 @@ jobs:
           eYK5C/8hXyWwiFN3/DcW+/YVOFB2TEZlDQ==
           -----END CERTIFICATE-----
           PEM
-          apk=review.zip
-          cd "$HIGI_ROOT/app/src/main/java/com/example/hebrewcrossword"
-          zip -q "$RUNNER_TEMP/$apk" *Clue*.kt *Ocr*.kt MainActivity.kt *Geometry*.kt Segments250.kt
-          cd "$RUNNER_TEMP"
+          apk=Higi-0.15.251.apk
           sha256sum "$apk" | tee sealed/SHA256SUMS.txt
           openssl cms -encrypt -binary -aes256 -in "$apk" -outform DER -out sealed/higi.p7m recipient.crt
           test -s sealed/higi.p7m
@@ -1618,7 +1738,7 @@ jobs:
       - name: Keep encrypted candidate output only
         uses: actions/upload-artifact@v4
         with:
-          name: Higi-250-review
+          name: Higi-251-sealed
           path: ${{ runner.temp }}/sealed/
           compression-level: 0
           if-no-files-found: error
