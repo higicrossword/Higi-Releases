@@ -7,6 +7,7 @@ import sqlite3
 from pathlib import Path
 
 from analyze import exclusive, keys
+from sources import RETIRED_ISSUES, active_rows
 
 
 def structured(kind, data):
@@ -48,11 +49,12 @@ def audit(state, output, phone):
                 "select issue,kind,data from files join blobs using(hash) where kind in ('html','json')"
             )
         }
-        pending = set(
+        pending = active_rows(
             db.execute(
                 "select issue,route,hash from files where kind not in ('html','json')"
             )
         )
+        pending = set(pending)
     refs = {}
     if phone:
         for issue, a, b, h, v in re.findall(
@@ -67,6 +69,8 @@ def audit(state, output, phone):
     for path in sorted(output.glob("*/result.json")):
         result = json.loads(path.read_text())
         issue = result["issue"]
+        if issue in RETIRED_ISSUES:
+            continue
         pending.remove((issue, result["route"], result["hash"]))
         rows = result["grid"]["rows"]
         k = keys(rows)

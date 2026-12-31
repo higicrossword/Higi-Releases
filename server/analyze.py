@@ -13,6 +13,8 @@ from statistics import median
 
 from PIL import Image, ImageOps
 
+from sources import active_rows
+
 
 def keys(rows):
     out = {"H": [], "V": []}
@@ -98,9 +100,10 @@ def inputs(state):
         (state / "sources.db").resolve().as_uri() + "?mode=ro", uri=True
     )
     try:
-        yield from db.execute(
+        rows = db.execute(
             "select issue,route,kind,hash,data from files join blobs using(hash) where kind not in ('html','json') order by issue,route"
         )
+        yield from active_rows(rows)
     finally:
         db.close()
 

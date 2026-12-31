@@ -12,6 +12,7 @@ from pathlib import Path
 from PIL import Image, ImageOps
 
 from analyze import exclusive, keys
+from sources import RETIRED_ISSUES
 
 MODELS = ("claude-sonnet-5-6", "gemini-3.8-flash", "gpt-6-sol", "gemini-3.5-flash-lite")
 
@@ -289,7 +290,7 @@ def payload(result, text):
 
 def process(folder, tessdata, replay, official):
     r = json.loads((folder / "result.json").read_text())
-    if r["grid_only"]:
+    if r["grid_only"] or r["issue"] in RETIRED_ISSUES:
         return None
     expected = keys(r["grid"]["rows"])
     if (

@@ -10,6 +10,7 @@ from pathlib import Path
 from analyze import exclusive
 from check_drafts import java
 from private_job import bind, digest, source_db
+from sources import RETIRED_ISSUES
 
 
 def audit(state, private, engine):
@@ -30,6 +31,8 @@ def audit(state, private, engine):
         for issue, route, h in src.execute(
             "select issue,route,hash from files where kind not in ('html','json') and route!='pressreader'"
         ):
+            if issue in RETIRED_ISSUES:
+                continue
             pair = db.execute(
                 """select v.draft,g.result from versions v join grids g on v.analysis=g.id
                 where v.issue=? and v.route=? and v.hash=? order by v.rowid desc limit 1""",

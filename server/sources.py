@@ -31,7 +31,7 @@ UA = (
 )
 IMAGE = "image/jpeg,image/png,image/webp,image/avif"
 RETIRED = re.compile(
-    r"(?<![^\W\d_])(?:אינטל|intel|איציק בלול|יוסי קאופמן|אלון לו?זובסקי|צפנת פענ[חל]|ברוך שפ[טת]רנו|הי?גיון פשוט)(?![^\W\d_])",
+    r"(?<![^\W\d_])(?:קשר עין|אינטל|intel|איציק בלול|יוסי קאופמן|אלון לו?זובסקי|צפנת פענ[חל]|ברוך שפ[טת]רנו|הי?גיון פשוט)(?![^\W\d_])",
     re.IGNORECASE,
 )
 RULES = [
@@ -128,7 +128,18 @@ def normalized(text):
     return re.sub(r"[\W_]+", " ", text).strip()
 
 
+# Legacy OTHER rows only retain the thread ID, not the title. Do not
+# exclude the app's derived Monday key, which belongs to a different page.
+RETIRED_ISSUES = frozenset({"OTHER:GLwbfpPofJ4"})
+
+
+def active_rows(rows):
+    return (row for row in rows if row[0] not in RETIRED_ISSUES)
+
+
 def classify(title, thread):
+    if "OTHER:" + thread in RETIRED_ISSUES:
+        return None
     n = normalized(title)
     if (
         RETIRED.search(n)

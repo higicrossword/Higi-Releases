@@ -229,6 +229,7 @@ def run(state, private, engine, tessdata, locks=None, resolve_groups=False):
         records = src.execute(
             "select issue,route,kind,hash from files order by issue,route"
         ).fetchall()
+        records = list(sources.active_rows(records))
         if resolve_groups:
             resolve(db, engine, records)
         meta = {i: (k, h) for i, r, k, h in records if k in ("html", "json")}

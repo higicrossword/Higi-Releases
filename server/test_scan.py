@@ -40,6 +40,16 @@ class TestDiscovery(unittest.TestCase):
         ]:
             self.assertIsNone(s.classify("תשבץ היגיון " + t + " 25/12/26", "id"))
 
+    def test_kesher_ayin_exclusion(self):
+        for name in ("קשר עין", "קשר־עין", "קשר_עין"):
+            title = f"תשבץ היגיון {name} דקל בנו 28/12/26"
+            self.assertIsNone(s.classify(title, "future"))
+        self.assertIsNone(s.classify("תשבץ היגיון", "GLwbfpPofJ4"))
+        monday = "YEDIOTH_MONDAY_DEKEL:20261228"
+        self.assertEqual(s.classify("דקל בנו 28/12/26", "new"), tuple(monday.split(":")))
+        rows = [("OTHER:GLwbfpPofJ4",), (monday,), ("OTHER:aQ2LHmsqCt8",)]
+        self.assertEqual(list(s.active_rows(rows)), rows[1:])
+
     def test_subject_not_reply(self):
         rows = s.listing(
             '<a href="/g/tartey_mashma/c/abc"><span class="o1DPKc">צפנת פענח</span>מעריב 2/2/26</a>'

@@ -10,6 +10,7 @@ from pathlib import Path
 
 from analyze import keys
 from audit import structured
+from sources import RETIRED_ISSUES
 
 
 def java(engine, entry, data):
@@ -86,6 +87,9 @@ def check(drafts, engine, review, state):
     total = unknown = 0
     for p in review.glob("*/result.json"):
         r = json.loads(p.read_text())
+        if r["issue"] in RETIRED_ISSUES:
+            items.pop(p.parent.name, None)
+            continue
         if r["grid_only"]:
             continue
         item = json.loads(items.pop(p.parent.name))
