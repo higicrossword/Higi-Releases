@@ -7,7 +7,25 @@ import com.example.hebrewcrossword.ClueEditorModel.Key
 
 object ClueEditorModel { data class Key(val number:Int,val direction:Direction) }
 object DebugLog { fun i(tag:String,message:String) { System.err.println("$tag $message") } }
+object Color {
+    fun red(v:Int) = (v ushr 16) and 255
+    fun green(v:Int) = (v ushr 8) and 255
+    fun blue(v:Int) = v and 255
+}
 class Bitmap(val image:BufferedImage) {
+    fun recycle() = image.flush()
+    companion object {
+        fun createScaledBitmap(src:Bitmap,w:Int,h:Int,filter:Boolean):Bitmap {
+            val dest=BufferedImage(w,h,BufferedImage.TYPE_INT_RGB)
+            val g=dest.createGraphics()
+            try {
+                if(filter) g.setRenderingHint(java.awt.RenderingHints.KEY_INTERPOLATION,
+                    java.awt.RenderingHints.VALUE_INTERPOLATION_BILINEAR)
+                g.drawImage(src.image,0,0,w,h,null)
+            } finally { g.dispose() }
+            return Bitmap(dest)
+        }
+    }
     val width=image.width
     val height=image.height
     val isRecycled=false
@@ -16,15 +34,42 @@ class Bitmap(val image:BufferedImage) {
     }
 }
 
+internal object HafuchGridTemplate {
+    const val SERIES_ID = "HAFUCH_DEKEL"
+    private val rows = listOf(
+        ".....#.......",
+        ".#.#.#.#.#.#.",
+        ".......#.....",
+        ".#.#.#.#.###.",
+        "...#........#",
+        ".#.###.#.#.#.",
+        "......#......",
+        ".#.#.#.###.#.",
+        "#........#...",
+        ".###.#.#.#.#.",
+        ".....#.......",
+        ".#.#.#.#.#.#.",
+        ".......#....."
+    )
+
+    fun forSeries(seriesId: String?): Crossword? =
+        if(seriesId == SERIES_ID) crossword() else null
+
+    fun crossword(): Crossword = Crossword(13, 13,
+        MutableList(13) { r -> MutableList(13) { c -> Cell(blocked = rows[r][c] == '#') } }
+    ).also { it.assignNumbers() }
+}
+
 fun main(args:Array<String>){
     val src=Bitmap(ImageIO.read(File(args[0])))
-    if(args.size==1){
-        val pix=src.image.getRGB(0,0,src.width,src.height,null,0,src.width)
-        val img=GrayImage(src.width,src.height,ByteArray(pix.size){(pix[it] and 255).toByte()})
-        val c=GridAnalysis.detectRobust(img)?.candidate ?: return
-        val cw=GridAnalysis.makeCrossword(img,c.rows,c.cols,c.bounds)
-        val b=c.bounds
-        println("${b.left} ${b.top} ${b.right} ${b.bottom} ${c.confidence}")
+    if(args.size<=2){
+        val series=args.getOrNull(1)
+        val template=if(series=="MAKOR_RISHON" && MakorRishonGridTemplate.matchesTitle(System.`in`.bufferedReader().readLine()))
+            MakorRishonGridTemplate.crossword() else HafuchGridTemplate.forSeries(series)
+        val located=GridDetector.locate(src,template) ?: return
+        val cw=located.result.crossword
+        val b=located.bounds
+        println("${b.left} ${b.top} ${b.right} ${b.bottom} ${located.result.confidence}")
         for(row in cw.cells)println(row.joinToString(""){if(it.blocked)"#" else "."})
         return
     }

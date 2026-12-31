@@ -58,12 +58,12 @@ def bridge(engine, page, *args, data=""):
     ).stdout.splitlines()
 
 
-def detect(engine, page, src):
+def detect(engine, page, src, series="", title=""):
     for size in (1400, 800, 1000):
         small = src.copy()
         small.thumbnail((size, size))
         small.convert("RGB").save(page)
-        result = bridge(engine, page)
+        result = bridge(engine, page, series, data=title)
         if not result:
             continue
         head, *rows = result
@@ -93,6 +93,16 @@ def load_page(kind, data):
         if im.width * im.height > 24000000:
             raise ValueError("oversize")
         return ImageOps.exif_transpose(im).convert("L")
+
+
+def origin(src, issue, route):
+    if src.execute(
+        "select 1 from sqlite_master where type='table' and name='origin'"
+    ).fetchone():
+        return src.execute(
+            "select title,thread from origin where issue=? and route=?", (issue, route)
+        ).fetchone() or ("", "")
+    return "", ""
 
 
 def inputs(state):
@@ -437,10 +447,10 @@ def plan(engine, page, issue, g, boxes, manual, src):
     return exclusive(clean, manual)
 
 
-def analyze(issue, route, kind, data, dest, engine, tessdata, manual):
+def analyze(issue, route, kind, data, dest, engine, tessdata, manual, title=""):
     src = load_page(kind, data)
     page = dest / "page.png"
-    g = detect(engine, page, src)
+    g = detect(engine, page, src, issue.split(":")[0], title)
     src.convert("RGB").save(page)
     expected = keys(g["rows"])
     boxes = {}
@@ -479,6 +489,14 @@ def run(state, output, engine, tessdata, locks):
     hints = json.loads(locks.read_text()) if locks else {}
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
     failed = 0
+    with sqlite3.connect(
+        (state / "sources.db").resolve().as_uri() + "?mode=ro", uri=True
+    ) as db:
+        titles = {
+            (i, r, h): origin(db, i, r)[0]
+            for i, r, h in db.execute("select issue,route,hash from files").fetchall()
+        }
+    db.close()
     for issue, route, kind, digest, data in inputs(state):
         try:
             if hashlib.sha256(data).hexdigest() != digest:
@@ -489,7 +507,15 @@ def run(state, output, engine, tessdata, locks):
             dest = output / folder
             dest.mkdir()
             result = analyze(
-                issue, route, kind, data, dest, engine, tessdata, hints.get(digest, {})
+                issue,
+                route,
+                kind,
+                data,
+                dest,
+                engine,
+                tessdata,
+                hints.get(digest, {}),
+                titles.get((issue, route, digest), ""),
             )
             result["hash"] = digest
             (dest / "result.json").write_text(json.dumps(result, indent=2))

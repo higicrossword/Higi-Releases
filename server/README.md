@@ -217,3 +217,62 @@ atomic guarantees or leave the result private. A separate read followed by an
 unconditional set is unsafe. On uncertain commit never delete or overwrite.
 An existing result wins on retry. Local tests cannot guarantee the behaviour
 of a future Firebase adapter, permissions or network. No live writer is installed.
+
+## Realtime Database emulator
+
+Use a fresh disposable Firebase Realtime Database emulator (tested with
+4.11.2, Java 21). Start it separately and wait for the listening message.
+
+```sh
+java -jar "$DATABASE_EMULATOR_JAR" --host 127.0.0.1 --port 19452
+```
+
+From server, run these offline checks with a matching rebuilt helper.
+
+```sh
+export HIGI_EMULATOR_PORT=19452
+python -m unittest -q
+python firebase_qa.py --port "$HIGI_EMULATOR_PORT" --state "$state" --private "$private"
+python audit_private.py --state "$state" --private "$private" --engine engine.jar
+```
+
+The REST adapter accepts only a loopback port and a random hex fixture in
+demo-higi-fallback. It uses neither credentials nor redirects. The emulator
+tests use anonymous access and synthetic approved puzzles. The private
+snapshot command expects all review drafts to take the regular route and
+checks that the isolated emulator branch is empty. Discard the emulator
+after testing. No phone or live database rules are exercised.
+
+Each fixture contains the six sibling collections in one JSON tree.
+Conditional PUT with If-Match protects against changes after GET. A stale
+ETag forces another collision check, with at most four attempts. A lost
+response leaves the commit unconfirmed. Retrying preserves existing data.
+The caller must supply normalized thread identity, aliases and discovered
+physical keys before declaring a target resolved. Unknown historical mappings
+must stay private. A production design still needs an atomic guard across
+paths with appropriate authorization. Never redirect this test adapter at a
+live root. A whole-tree write is unsuitable for production, in particular
+for large data, priorities and concurrent edits.
+
+## Family checks
+
+* The JVM helper compiles GridDetector.locate and the Makor template from
+  the verified archive. The Hafuch mask comes from HafuchGridTemplate in
+  the 218 patch. Only the matching series enables recovery. Makor also
+  requires its original Dekel title. New group downloads preserve the
+  successful loader's title and thread. Legacy snapshots without a title
+  keep generic detection. Android scaling is approximated with Java2D.
+  The extra server scans at 800 and 1000 and conservative rejection of
+  small grids remain QA-specific.
+* audit_private checks each slot against Kotlin wordLengthForNumber,
+  in addition to topology signature, start numbers and directions.
+  This proves consistency with the supplied grid. Comparing the actual
+  printed lengths and identifying joint clues remain separate review steps.
+* Replay follows Claude, Gemini Flash, Sol and Gemini Lite in order.
+  Only Claude on MAARIV_ODED_ROZEN adapts printed tuples for board order.
+  A sibling page-lines.txt can provide OCR line breaks in replay. Absent
+  evidence uses the direct reading unless the length field itself wraps.
+  Replay tests cannot establish provider quality or live timeout behavior.
+* Publisher parsing, segment heuristics, linked clue review, PressReader
+  structural repair and the local Tesseract fallback do not constitute a
+  byte-identical Android pipeline. Keep review gating enabled.

@@ -9,6 +9,7 @@ from pathlib import Path
 
 from analyze import exclusive
 from check_drafts import java
+from decode import slots
 from private_job import bind, digest, source_db
 from sources import RETIRED_ISSUES
 
@@ -76,9 +77,12 @@ def audit(state, private, engine):
             segments = result["segments"]
             if exclusive(segments, {}) != segments:
                 raise ValueError("overlap")
+            lengths = slots(result["grid"]["rows"])
             records.append(
                 f"{c['rows']} {c['cols']} {c['blocked']} {c['gridSignature']} "
                 + ",".join(c["clues"])
+                + " "
+                + ",".join(str(lengths[k.replace("_", "")]) for k in c["clues"])
             )
             counts.update(item["warnings"].values())
             counts[identity["status"]] += 1

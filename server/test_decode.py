@@ -90,3 +90,41 @@ class Decode(unittest.TestCase):
         self.assertEqual(
             d.warnings({"V1": "ראה 3 מאוזן"}, LENGTHS), {"V1": "linked_review"}
         )
+
+
+class Maariv(unittest.TestCase):
+    def test_board_order(self):
+        model = d.MODELS[0]
+        for source_order in (True, False):
+            for lines, field, logical in [
+                ([], "3,4", [3, 4]),
+                ([], "3,\n4", [4, 3]),
+                (["1. מילה ראשונה (4,", "3)"], "3,4", [4, 3]),
+                (["1. מילה", "ראשונה (3,4)"], "3,4", [3, 4]),
+                (["1. אחרת (4,", "3)"], "3,4", [3, 4]),
+            ]:
+                reply = mock(model)
+                reply["across"][0]["length"] = field
+                text = d.parse_response(
+                    model, EXPECTED, reply, d.MAARIV, lines, source_order
+                )["H1"]
+                parts = d.parts(text.split()[-1])
+                self.assertEqual(parts if source_order else parts[::-1], logical)
+                self.assertEqual(
+                    d.parse_response(model, EXPECTED, reply, "GUEST_AVISHAI", lines)[
+                        "H1"
+                    ],
+                    "מילה ראשונה (3,4)",
+                )
+
+    def test_fallback_scope(self):
+        def provider(model, request):
+            if model == d.MODELS[0]:
+                self.assertTrue(request["title"].startswith("Maariv:"))
+                raise ConnectionError
+            self.assertIn("tuple", request["contents"][0]["parts"][0]["text"])
+            return mock(model)
+
+        text, history = d.chain(EXPECTED, b"test", provider, LENGTHS, d.MAARIV)
+        self.assertEqual(text["H1"], "מילה ראשונה (3,4)")
+        self.assertEqual(len(history), 2)

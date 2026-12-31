@@ -15,6 +15,7 @@ class TestDiscovery(unittest.TestCase):
             ("דקל בנו 30/12/26", "YEDIOTH_WEDNESDAY_DEKEL"),
             ("ידיעות דקל בנו 28.12.26", "YEDIOTH_MONDAY_DEKEL"),
             ("תרתי משמע 2243 דקל בנו 25/12/26", "TARTEY_DEKEL"),
+            ("מעריב תשבצי אורח 25/12/26", "GUEST_AVISHAI"),
             ("מעריב אורח 25/12/26", "GUEST_AVISHAI"),
             ("הארץ גלריה 25/12/2026", "GALLERY"),
             ("הארץ יורם הרועה 25/12/26", "HAARETZ_YORAM"),
@@ -46,7 +47,9 @@ class TestDiscovery(unittest.TestCase):
             self.assertIsNone(s.classify(title, "future"))
         self.assertIsNone(s.classify("תשבץ היגיון", "GLwbfpPofJ4"))
         monday = "YEDIOTH_MONDAY_DEKEL:20261228"
-        self.assertEqual(s.classify("דקל בנו 28/12/26", "new"), tuple(monday.split(":")))
+        self.assertEqual(
+            s.classify("דקל בנו 28/12/26", "new"), tuple(monday.split(":"))
+        )
         rows = [("OTHER:GLwbfpPofJ4",), (monday,), ("OTHER:aQ2LHmsqCt8",)]
         self.assertEqual(list(s.active_rows(rows)), rows[1:])
 

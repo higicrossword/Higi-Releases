@@ -47,12 +47,13 @@ class Store:
         )
         self.lock = threading.Lock()
         self.db.executescript("""
+            CREATE TABLE IF NOT EXISTS origin(issue TEXT,route TEXT,title TEXT,thread TEXT,PRIMARY KEY(issue,route));
             CREATE TABLE IF NOT EXISTS blobs(hash TEXT PRIMARY KEY, data BLOB NOT NULL);
             CREATE TABLE IF NOT EXISTS files(issue TEXT,route TEXT,kind TEXT,hash TEXT,
                 added TEXT DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(issue,route,kind));
         """)
 
-    def ingest(self, issue, route, loader):
+    def ingest(self, issue, route, loader, origin=None):
         with self.lock:
             if self.db.execute(
                 "SELECT 1 FROM files WHERE issue=? AND route=?", (issue, route)
@@ -73,6 +74,10 @@ class Store:
                 ).fetchone()
                 else "new"
             )
+            if origin:
+                self.db.execute(
+                    "INSERT INTO origin VALUES(?,?,?,?)", (issue, route, *origin)
+                )
             for kind, b in files.items():
                 digest = hashlib.sha256(b).hexdigest()
                 self.db.execute("INSERT OR IGNORE INTO blobs VALUES (?,?)", (digest, b))
@@ -87,15 +92,15 @@ def scan(store, today):
     tasks = {}
     failed = []
 
-    def add(series, number, route, loader):
-        tasks.setdefault((series + ":" + number, route), []).append(loader)
+    def add(series, number, route, loader, origin=None):
+        tasks.setdefault((series + ":" + number, route), []).append((loader, origin))
 
     def groups():
         rows = s.listing(s.get(s.GROUP).decode())
         for key, title in rows.items():
             pair = s.classify(title, key)
             if pair:
-                add(*pair, "group", partial(s.group_file, key, pair))
+                add(*pair, "group", partial(s.group_file, key, pair), (title, key))
         s.check(any(route == "group" for _, route in tasks), "no_group_issues")
 
     def higayon():
@@ -132,9 +137,9 @@ def scan(store, today):
 
     def work(task):
         (issue, route), loaders = task
-        for loader in loaders:
+        for loader, origin in loaders:
             try:
-                status = store.ingest(issue, route, loader)
+                status = store.ingest(issue, route, loader, origin)
                 event(status, issue=issue, route=route, alternatives=len(loaders) - 1)
                 return issue, status
             except Exception as exc:  # noqa: BLE001 - isolate publishers and sanitize logs

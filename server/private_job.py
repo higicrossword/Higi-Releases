@@ -139,12 +139,15 @@ def key(obj):
 
 def layout(db, src, record, engine, tessdata, locks, version, folder):
     issue, route, kind, h = record
-    identity = key([version, record, locks])
+    title = analyze.origin(src, issue, route)[0]
+    identity = key([version, record, locks, title])
     row = db.execute("select result from grids where id=?", (identity,)).fetchone()
     if row:
         return json.loads(row[0]), identity
     data = blob(src, h)
-    result = analyze.analyze(issue, route, kind, data, folder, engine, tessdata, locks)
+    result = analyze.analyze(
+        issue, route, kind, data, folder, engine, tessdata, locks, title
+    )
     result["hash"] = h
     png = (folder / "page.png").read_bytes()
     page = digest(png)
@@ -172,6 +175,7 @@ def restore(db, result, folder):
 
 def save(db, src, record, engine, tessdata, hints, version, metadata, peer, folder):
     issue, route, _kind, h = record
+    version = key([version, analyze.origin(src, issue, route)])
     binding = bind(db, issue, h)
     locks = hints.get(h, {})
     ident = key([version, record, locks, metadata, peer, binding])

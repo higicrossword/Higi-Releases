@@ -41,7 +41,7 @@ RULES = [
     ("ישראל היום", "ISRAEL_HAYOM_BIRMAN"),
     ("גלריה", "GALLERY"),
     ("לאי?שה", "LAISHA_DEKEL"),
-    ("(?:מעריב|הי?גיון|תשבץ) אורח", "GUEST_AVISHAI"),
+    ("(?:מעריב|הי?גיון|תשבץ|תשבצי) אורח", "GUEST_AVISHAI"),
     ("מעריב", "MAARIV_ODED_ROZEN"),
     ("יורם הרועה", "HAARETZ_YORAM"),
 ]

@@ -19,6 +19,7 @@ def build(archive, workflow, compiler, output):
         d = Path(t)
         for name in [
             "GridAnalysis",
+            "MakorRishonGridTemplate",
             "CropGeometry",
             "CrosswordModel",
             "ClueAnnotationSemantics",
@@ -32,6 +33,17 @@ def build(archive, workflow, compiler, output):
                 )
             ]
             (d / (name + ".kt")).write_bytes(z.read(path))
+        # Keep the phone's exact reduced-scale and pixel-verified recovery logic.
+        (entry,) = [
+            k for k in z.namelist() if k.endswith("/hebrewcrossword/GridDetector.kt")
+        ]
+        detector = z.read(entry).decode().split("    /** Companion-only")[0]
+        detector = "\n".join(
+            line
+            for line in detector.splitlines()
+            if not line.startswith("import android.")
+        )
+        (d / "GridDetector.kt").write_text(detector + "\n}")
         for name in ["Segments250", "Unique253"]:
             line = (
                 workflow.read_text()
@@ -147,7 +159,8 @@ object Article {
             + """
     @JvmStatic fun main(args: Array<String>) {
         for (line in System.`in`.bufferedReader().lineSequence()) {
-            val (rows,cols,blocked,digest,names)=line.split(" ")
+            val fields=line.split(" ")
+            val (rows,cols,blocked,digest,names)=fields
             val cells=blocked.chunked(cols.toInt()).map { row ->
                 row.map { Cell(it=='#') }.toMutableList()
             }.toMutableList()
@@ -158,6 +171,14 @@ object Article {
             val actual=names.split(",")
             require(actual.size==expected.size && actual.toSet()==expected.toSet())
             actual.forEach { requireNotNull(parseKey(it)) }
+            if(fields.size>5){
+                val sizes=fields[5].split(",").map { it.toInt() }
+                require(sizes.size==actual.size)
+                actual.zip(sizes).forEach { (k,size) ->
+                    val dir=if(k.startsWith("H_")) Direction.HORIZONTAL else Direction.VERTICAL
+                    require(cw.wordLengthForNumber(k.substring(2).toInt(),dir)==size)
+                }
+            }
             println("ok")
         }
     }

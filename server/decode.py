@@ -2,6 +2,7 @@
 
 import argparse
 import hashlib
+import itertools
 import json
 import re
 import sqlite3
@@ -90,7 +91,48 @@ def local_text(folder, result, tessdata):
         return out
 
 
-def request(model, expected, page):
+MAARIV = "MAARIV_ODED_ROZEN"
+
+
+def wrapped(field, lines, number, clue, following):
+    if re.search(r"[,;.]\s*[\r\n]|[\r\n]\s*[,;.]", field):
+        return True
+
+    def prose(value):
+        return re.sub("[^א-ת]", "", re.sub(r"""\([א-ת"'׳״]{1,5}\)""", "", value))
+
+    text = prose(clue)
+    clean = [
+        re.sub("[\u200e\u200f\u202a-\u202e\u2066-\u2069]", "", line).strip()
+        for line in lines
+    ]
+    for end, start in itertools.pairwise(clean):
+        tail = r"[()]\s*\d{1,2}(?:\s*[,;]\s*\d{1,2})*\s*[,;]\s*[^א-ת0-9()]*$"
+        found = re.search(tail, end)
+        if not found and start.startswith((",", ";")):
+            found = re.search(tail, end + ",")
+        if not found:
+            continue
+        before = end[: found.start()]
+        prefix = prose(before)
+        labels = re.findall(r"(?<!\d)(\d{1,2})\s*[.,:]\s*(?=[א-ת(])", before)
+        n = min(12, len(text), len(prefix))
+        if n < 4:
+            continue
+        hits = sum(a == b for a, b in zip(text[-n:], prefix[-n:]))
+        if hits < n - 1 or (
+            (not labels or int(labels[-1]) != number) and (n < 7 or hits != n)
+        ):
+            continue
+        if re.match(r"^[^א-ת0-9]*\d{1,2}(?:\s*[,;]\s*\d{1,2})*\s*[()]", start) or (
+            following
+            and re.match(r"^[^א-ת0-9]*\d{1,3}\s+" + str(following) + r"\s*[.:,]", start)
+        ):
+            return True
+    return False
+
+
+def request(model, expected, page, series=""):
     import base64
 
     image = base64.b64encode(page).decode("ascii")
@@ -104,6 +146,8 @@ def request(model, expected, page):
             "No answers or coordinates. Required numbers: "
             + json.dumps({"horizontal": numbers["H"], "vertical": numbers["V"]})
         )
+        if series == MAARIV:
+            prompt += " Separate clue numbers from lengths. Keep direction references. Read each tuple from its left edge toward its right, ignoring comma spacing. Keep digits together and join wrapped parts top to bottom within the same clue."
         return {
             "contents": [
                 {
@@ -115,7 +159,14 @@ def request(model, expected, page):
             ],
             "generationConfig": {"responseMimeType": "application/json"},
         }
+    hint = "Local OCR will find printed clue positions. Return ONLY verbatim Hebrew clue text. Never return coordinates, row geometry or crop boxes."
+    if series == MAARIV:
+        hint = (
+            "Maariv: read length from LEFT edge to RIGHT, ignoring comma spaces. "
+            + hint[:130]
+        )
     return {
+        "title": hint,
         "language": "he",
         "readingDirection": "rtl",
         "images": ["data:image/png;base64," + image],
@@ -140,7 +191,7 @@ def parts(value):
     return nums
 
 
-def parse_response(model, expected, body):
+def parse_response(model, expected, body, series="", lines=(), source_order=False):
     if (
         not isinstance(body, dict)
         or body.get("model", model) != model
@@ -184,6 +235,23 @@ def parse_response(model, expected, body):
                 raise ValueError("rtl")
             if not numeric and not re.search(r"(?:ראה|ראו|ר[׳'])\s*\d+", value):
                 raise ValueError("missing_length")
+            if (
+                model == MODELS[0]
+                and series == MAARIV
+                and row.get("length")
+                and len(numeric) > 1
+            ):
+                following = min(
+                    (int(x[1:]) for x in expected[d] if int(x[1:]) > n), default=None
+                )
+                # Serialize once for the board, which reverses printed parts by default.
+                split = wrapped(row["length"], lines, n, value, following)
+                if split == source_order:
+                    value = re.sub(
+                        r"\([0-9, ]+\)\s*$",
+                        "(" + ",".join(map(str, numeric[::-1])) + ")",
+                        value,
+                    )
             out[k] = value
     if set(out) != set(expected["H"] + expected["V"]):
         raise ValueError("incomplete")
@@ -229,15 +297,15 @@ def warnings(text, lengths):
     return flags
 
 
-def chain(expected, page, transport, lengths):
+def chain(expected, page, transport, lengths, series="", lines=(), source_order=False):
     attempts = []
     for model in MODELS:
         try:
-            reply = transport(model, request(model, expected, page))
-            values = parse_response(model, expected, reply)
+            reply = transport(model, request(model, expected, page, series))
+            values = parse_response(model, expected, reply, series, lines, source_order)
             if any(v != "linked_review" for v in warnings(values, lengths).values()):
                 raise ValueError("grid_length")
-        except (ValueError, TypeError, IndexError, KeyError, TimeoutError):
+        except (ValueError, TypeError, IndexError, KeyError, OSError, AttributeError):
             attempts.append([model, "rejected"])
             continue
         return values, attempts + [[model, "accepted"]]
@@ -309,8 +377,20 @@ def process(folder, tessdata, replay, official):
                 raise KeyError("no replay")
             return json.loads(path.read_text())
 
+        series = r["issue"].split(":")[0]
+        evidence = replay / folder.name / "page-lines.txt"
+        lines = (
+            evidence.read_text().splitlines()
+            if series == MAARIV and evidence.exists()
+            else []
+        )
         text, attempts = chain(
-            expected, (folder / "page.png").read_bytes(), read, slots(r["grid"]["rows"])
+            expected,
+            (folder / "page.png").read_bytes(),
+            read,
+            slots(r["grid"]["rows"]),
+            series,
+            lines,
         )
     source = "replay" if text else "tesseract"
     if r["issue"] in official:

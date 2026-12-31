@@ -19,7 +19,7 @@ def fixture():
     target = f.Target(
         issue, issue + ":v:" + "1" * 24, "f" * 64, ("legacy", "match"), True
     )
-    rows = ["...", "...", "..."]
+    rows = ["." * 7] * 7
     lengths = decode.slots(rows)
     result = {
         "issue": issue,
@@ -31,7 +31,7 @@ def fixture():
         "missing": [],
         "segments": {k: [[0, n * 10, 40, n * 10 + 9]] for n, k in enumerate(lengths)},
     }
-    c = decode.payload(result, {k: "בדיקה (3)" for k in lengths})
+    c = decode.payload(result, {k: "בדיקה (7)" for k in lengths})
     draft = {
         "hash": target.image_hash,
         "issue": issue,

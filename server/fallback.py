@@ -1,4 +1,4 @@
-"""Server-side handoff. The only shared-store implementation is a local QA double."""
+"""Server-side handoff. Local QA stores only."""
 
 import argparse
 import json
@@ -23,9 +23,14 @@ class Target:
     aliases: tuple[str, ...]
     # Set by a trusted source resolver only after checking variant and legacy routes.
     resolved: bool = False
+    thread: str = ""  # normalized conversationIdentity used by weeklyOverrides
+    physical: tuple[str, ...] = ()
 
     def paths(self):
-        return {digest(s.encode()) for s in (self.issue, self.source, *self.aliases)}
+        paths = {digest(s.encode()) for s in (self.issue, self.source, *self.aliases)}
+        if self.thread:
+            paths.add(digest((self.issue + "\n" + self.thread).encode()))
+        return paths.union(self.physical)
 
 
 def validated(target, draft, result):
@@ -55,6 +60,8 @@ def validated(target, draft, result):
         return None
     c = draft["candidate"]
     rows = result["grid"]["rows"]
+    if len(rows) <= 6 and len(rows[0]) <= 6:
+        return None
     lengths = slots(rows)
     boxes = result["segments"]
     if not lengths or set(boxes) != set(lengths) or exclusive(boxes, {}) != boxes:
@@ -76,6 +83,33 @@ def validated(target, draft, result):
     return clean
 
 
+PHONE = (
+    "canonicalProcessing",
+    "canonicalAiAttempts",
+    "decodeFailures",
+    "withdrawnWeekly",
+    "weeklyOverrides",
+)
+
+
+def conflict(target, branch, node, data):
+    if not isinstance(data, dict):
+        return "unknown_state"
+    keys = {target.issue, target.source, *target.aliases}
+    for field in ("issueKey", "sourceKey", "legacySourceKey"):
+        value = data.get(field, "")
+        if not isinstance(value, str):
+            return "unknown_state"
+        if value in keys or value.startswith(target.issue + ":v:"):
+            break
+    else:
+        if node not in target.paths():
+            return None
+    if branch == "canonicalPuzzles":
+        return "preserved"
+    return "phone_state" if branch in PHONE else "unknown_state"
+
+
 class OfflineStore:
     """Local transaction model. Never use a live database or network client here."""
 
@@ -87,32 +121,14 @@ class OfflineStore:
 
     def create_if_clear(self, target, record):
         # Check the complete snapshot inside the same write transaction as insertion.
-        paths = target.paths()
-        aliases = {target.issue, target.source, *target.aliases}
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
             for branch, node, body in self.db.execute(
                 "SELECT branch,node,body FROM qa_nodes"
             ):
-                data = json.loads(body)
-                if not isinstance(data, dict):
-                    return "unknown_state"
-                if node not in paths and not any(
-                    data.get(k) in aliases
-                    for k in ("issueKey", "sourceKey", "legacySourceKey")
-                ):
-                    continue
-                if branch == "canonicalPuzzles":
-                    return "preserved"
-                if branch in (
-                    "canonicalProcessing",
-                    "canonicalAiAttempts",
-                    "decodeFailures",
-                    "withdrawnWeekly",
-                    "weeklyOverrides",
-                ):
-                    return "phone_state"
-                return "unknown_state"
+                blocked = conflict(target, branch, node, json.loads(body))
+                if blocked:
+                    return blocked
             self.db.execute(
                 "INSERT INTO qa_nodes VALUES('canonicalPuzzles',?,?)",
                 (digest(target.source.encode()), packed(record)),
@@ -177,7 +193,7 @@ def deliver(db, issue, route, target, store):
     return finish(target, read, store)
 
 
-def check(state, private):
+def check(state, private, emulator=None):
     counts = Counter()
     uri = (private / "private.db").resolve().as_uri() + "?mode=ro"
     with (
@@ -185,7 +201,7 @@ def check(state, private):
         closing(sqlite3.connect(uri, uri=True)) as db,
         closing(sqlite3.connect(":memory:")) as mem,
     ):
-        store = OfflineStore(mem)
+        store = emulator or OfflineStore(mem)
         db.execute("BEGIN")
         for issue, route, h in src.execute(
             "select issue,route,hash from files where kind not in ('html','json') and route!='pressreader'"
@@ -205,7 +221,11 @@ def check(state, private):
                 if deliver(db, issue, route, verified, store) != "regular":
                     raise ValueError("review draft escaped")
         if (
-            mem.execute("SELECT count(*) FROM qa_nodes").fetchone()[0]
+            (emulator is not None and emulator._request("GET")[0] is not None)
+            or (
+                emulator is None
+                and mem.execute("SELECT count(*) FROM qa_nodes").fetchone()[0]
+            )
             or not counts
             or set(counts) != {"regular"}
         ):
