@@ -109,8 +109,9 @@ python check_drafts.py --review "$out" --drafts "$drafts" --state "$state" --eng
 
 The optional state and engine pair enables publisher text on matching Sechel
 HTML and PressReader articles. Run audit.py first to check coverage. The Kotlin
-PressReader reader must reproduce the expected number sequence or retry with
-the BiDi parser. The remaining pages use local Hebrew Tesseract. A grid-only
+PressReaderGeneralParser handles section layout, BiDi fallback and annotated
+boundaries. GridVerification must independently verify the publisher image
+and agree with every cell in the Groups grid. Ambiguity goes to review. The remaining pages use local Hebrew Tesseract. A grid-only
 image is a cross-check of the corresponding page and has no independent crops.
 Without that page this stage cannot generate an article-only draft.
 
@@ -124,8 +125,9 @@ has no live client, credentials or API activation. Request builders are unverifi
 against live endpoints. Tests exercise fixtures only.
 
 The SQLite drafts table stores one JSON document per visual input. Every record
-is for review. Check missing, warnings, source and attempts. Linked clues require
-manual interpretation. Candidate fields follow the canonical grid and text
+is for review. Check missing, warnings, source and attempts. Linked clues use the QA workflow's validatedLinkedEntries with a rebuilt
+helper. Inspect links and warnings separately. A valid sum does not prove
+that the text, individual word order or printed reference is correct. Candidate fields follow the canonical grid and text
 subset. Unresolved issue keys stay null. The local title is a placeholder.
 No edit revisions, trusted crop evidence, attribution or publication state are
 manufactured. Keep the original review folder alongside drafts for geometry.
@@ -231,6 +233,7 @@ From server, run these offline checks with a matching rebuilt helper.
 
 ```sh
 export HIGI_EMULATOR_PORT=19452
+export HIGI_QA_ENGINE="$PWD/engine.jar"
 python -m unittest -q
 python firebase_qa.py --port "$HIGI_EMULATOR_PORT" --state "$state" --private "$private"
 python audit_private.py --state "$state" --private "$private" --engine engine.jar
@@ -273,6 +276,17 @@ for large data, priorities and concurrent edits.
   A sibling page-lines.txt can provide OCR line breaks in replay. Absent
   evidence uses the direct reading unless the length field itself wraps.
   Replay tests cannot establish provider quality or live timeout behavior.
-* Publisher parsing, segment heuristics, linked clue review, PressReader
-  structural repair and the local Tesseract fallback do not constitute a
-  byte-identical Android pipeline. Keep review gating enabled.
+* The private job compares verified publisher output with the independent
+  Groups scan before creating a PressReader draft. The Kotlin helper runs
+  border, lattice and minimal structural repair on the publisher image only.
+  The source bitmap, local cuts and stored phone data are never rewritten.
+  A mismatch or optional gray cell prevents automatic handoff. The phone
+  can handle interactive ambiguity. The server still needs a matching page
+  for crops. Local Tesseract, page scaling and segment heuristics may differ
+  from Android. Review gating remains in effect.
+* Rebuild the helper with the current QA workflow before running this suite.
+  test_parity uses synthetic grid images and provider replies. The two
+  environment variables above enable both emulator and JVM tests. The audit
+  recomputes logical links and rechecks PressReader against archived data
+  without overwriting older drafts. Legacy warning totals may therefore
+  differ from their stored values.

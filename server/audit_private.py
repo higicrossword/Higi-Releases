@@ -8,9 +8,9 @@ from contextlib import closing
 from pathlib import Path
 
 from analyze import exclusive
-from check_drafts import java
-from decode import slots
-from private_job import bind, digest, source_db
+from check_drafts import java, publisher
+from decode import assess, slots
+from private_job import bind, blob, digest, source_db
 from sources import RETIRED_ISSUES
 
 
@@ -84,7 +84,37 @@ def audit(state, private, engine):
                 + " "
                 + ",".join(str(lengths[k.replace("_", "")]) for k in c["clues"])
             )
-            counts.update(item["warnings"].values())
+            flags, links = assess(
+                {k.replace("_", ""): v for k, v in c["clues"].items()},
+                result["grid"]["rows"],
+                engine,
+            )
+            if "links" in item and (
+                item["links"] != links or item["warnings"] != flags
+            ):
+                raise ValueError("changed logical validation")
+            counts["linked_groups"] += sum(
+                all(k not in flags for k in group["members"]) for group in links
+            )
+            if item.get("metadata") and item["metadata"][0] == "json":
+                (peer,) = src.execute(
+                    "select hash from files where issue=? and route='pressreader' and kind!='json'",
+                    (issue,),
+                ).fetchall()
+                (article,) = src.execute(
+                    "select hash from files where issue=? and route='pressreader' and kind='json'",
+                    (issue,),
+                ).fetchall()
+                if article[0] != item["metadata"][1] or c["clues"] != publisher(
+                    engine,
+                    "json",
+                    blob(src, article[0]),
+                    result["grid"]["rows"],
+                    blob(src, peer[0]),
+                ):
+                    raise ValueError("publisher verification")
+                counts["pressreader_verified"] += 1
+            counts.update(flags.values())
             counts[identity["status"]] += 1
             counts["clues"] += len(c["clues"])
             counts["segments"] += sum(map(len, segments.values()))

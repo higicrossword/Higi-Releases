@@ -116,14 +116,108 @@ object Identity {
     }
 }
 """)
+
         # Compile the application's own wire key and signature methods for QA.
-        for name in ("PressReaderClueText", "PressReaderBidiFallback"):
+        def app_source(name):
+            (entry,) = [
+                k
+                for k in z.namelist()
+                if k.endswith("/hebrewcrossword/" + name + ".kt")
+            ]
+            return z.read(entry).decode()
+
+        parser = app_source("ClueParser")
+        (d / "ClueParser.kt").write_text(
+            parser[: parser.index("    data class Section")]
+            + parser[
+                parser.index("    fun cleanClueText(") : parser.index(
+                    "    private fun normalize(s:"
+                )
+            ]
+            + "\n}"
+        )
+        gallery = app_source("GalleryRecoveryPolicy")
+        (d / "GalleryRecoveryPolicy.kt").write_text(
+            gallery[: gallery.index("    /** A single missing")] + "\n}"
+        )
+        qa = workflow.read_text()
+        linked = qa.split("patch('CompoundClues',anchor,r'''", 1)[1].split(
+            "'''+anchor)", 1
+        )[0]
+        for name, cut in [
+            ("ClueDisplay", "    fun rows("),
+            ("CompoundClues", "    fun referenceAnswerLengthMatches("),
+        ]:
+            (entry,) = [
+                k
+                for k in z.namelist()
+                if k.endswith("/hebrewcrossword/" + name + ".kt")
+            ]
+            source = z.read(entry).decode()
+            if name == "CompoundClues":
+                anchor = "    private fun keyOf(clue: Clue)"
+                source = source.replace(anchor, linked + anchor)
+            (d / (name + ".kt")).write_text(source[: source.index(cut)] + "\n}")
+        for name in (
+            "PressReaderClueText",
+            "PressReaderBidiFallback",
+            "PressReaderGeneralParser",
+            "PressReaderParagraphAudit",
+            "PressReaderClueAudit",
+            "PressReaderClueConsistency",
+            "PressReaderExploratoryParser",
+            "PressReaderTextShape",
+            "PressReaderPositionHypothesis",
+            "PressReaderGridModel",
+            "PressReaderGridAnalysis",
+            "PressReaderGridDetector",
+            "PressReaderGridVerification",
+            "GridBoundarySweep",
+            "GridStructuralRepair",
+            "GridBorderRecovery",
+            "GridCellRecovery",
+            "PressReaderNonLlmAmbiguity",
+            "PressReaderJointClues",
+        ):
             (entry,) = [
                 k
                 for k in z.namelist()
                 if k.endswith("/pressreaderengine/" + name + ".kt")
             ]
-            (d / (name + ".kt")).write_bytes(z.read(entry))
+            code = (
+                z.read(entry)
+                .decode()
+                .replace(
+                    "import android.graphics.Bitmap",
+                    "import com.example.hebrewcrossword.Bitmap",
+                )
+                .replace(
+                    "import android.graphics.Color",
+                    "import com.example.hebrewcrossword.Color",
+                )
+                .replace("import android.graphics.Rect", "")
+            )
+            if name == "PressReaderClueAudit":
+                # Read literal replacements only. Do not execute workflow code.
+                import textwrap
+
+                block = qa.split(
+                    "# all increasing-number, duplicate, length and geometry checks remain.",
+                    1,
+                )[1].split("# Annotation stays", 1)[0]
+                a, b, *changes = ast.parse(textwrap.dedent(block)).body
+                replacements = [(ast.literal_eval(a.value), ast.literal_eval(b.value))]
+                for change in changes[1:]:
+                    replacements.append(
+                        tuple(ast.literal_eval(x) for x in change.value.args)
+                    )
+                for old, new in replacements:
+                    if code.count(old) != 1:
+                        raise ValueError("unexpected PressReader patch")
+                    code = code.replace(old, new)
+            if name == "PressReaderGridDetector":
+                code = code[: code.index("    fun suggestGridBounds(")] + "\n}"
+            (d / (name + ".kt")).write_text(code)
         (d / "Article.kt").write_text("""
 package com.example.hebrewcrossword.pressreaderengine
 object Article {
@@ -202,6 +296,8 @@ object Article {
                 *cmd,
                 *d.glob("*.kt"),
                 Path(__file__).with_name("Bridge.kt"),
+                Path(__file__).with_name("PublisherCheck.kt"),
+                Path(__file__).with_name("LogicalCheck.kt"),
                 "-d",
                 output,
             ],

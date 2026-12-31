@@ -190,10 +190,14 @@ def save(db, src, record, engine, tessdata, hints, version, metadata, peer, fold
     official = {}
     if metadata:
         fmt, ref = metadata
-        if peer and peer["rows"] != result["grid"]["rows"]:
-            raise ValueError("different source grids")
-        official[issue] = publisher(engine, fmt, blob(src, ref), result["grid"]["rows"])
-    draft = decode.process(folder, tessdata, None, official)
+        official[issue] = publisher(
+            engine,
+            fmt,
+            blob(src, ref),
+            result["grid"]["rows"],
+            blob(src, peer) if peer else None,
+        )
+    draft = decode.process(folder, tessdata, None, official, engine)
     if not draft or draft["missing"]:
         raise ValueError("incomplete")
     draft["identity"] = binding
@@ -252,13 +256,7 @@ def run(state, private, engine, tessdata, locks=None, resolve_groups=False):
                 with db, tempfile.TemporaryDirectory(dir=private) as tmp:
                     db.execute("begin immediate")
                     folder = Path(tmp)
-                    peer = None
-                    if issue in peers:
-                        sub = folder / "peer"
-                        sub.mkdir()
-                        peer = layout(
-                            db, src, peers[issue], engine, tessdata, {}, version, sub
-                        )[0]["grid"]
+                    peer = peers[issue][3] if issue in peers else None
                     status = save(
                         db,
                         src,

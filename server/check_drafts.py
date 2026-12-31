@@ -1,21 +1,33 @@
 """Read-only checks against the Kotlin wire format and matched publisher files."""
 
 import argparse
+import base64
 import html
+import io
 import json
 import re
 import sqlite3
 import subprocess
+import tempfile
 from pathlib import Path
+
+from PIL import Image
 
 from analyze import keys
 from audit import structured
 from sources import RETIRED_ISSUES
 
 
-def java(engine, entry, data):
+def java(engine, entry, data, *args):
     return subprocess.run(
-        ["java", "-Xmx256m", "-cp", engine, "com.example.hebrewcrossword." + entry],
+        [
+            "java",
+            "-Xmx256m",
+            "-cp",
+            engine,
+            "com.example.hebrewcrossword." + entry,
+            *args,
+        ],
         input=data,
         text=True,
         timeout=30,
@@ -24,7 +36,72 @@ def java(engine, entry, data):
     ).stdout.splitlines()
 
 
-def publisher(engine, kind, data, rows):
+def verify_press(engine, image, article, rows):
+    """Verify the publisher image independently from the Groups scan. No writes."""
+    paragraphs = json.loads(article)["paragraphs"]
+    if not 3 <= len(paragraphs) <= 80 or any(
+        not isinstance(p, dict) for p in paragraphs
+    ):
+        raise ValueError("invalid article")
+    if any(
+        not isinstance(p.get(k) or "", str)
+        for p in paragraphs
+        for k in ("type", "text", "imageId")
+    ):
+        raise ValueError("invalid paragraph")
+    if any(
+        sum((p.get("text") or "").strip() == title for p in paragraphs) > 1
+        for title in ("מאוזן:", "מאונך:")
+    ):
+        raise ValueError("ambiguous section")
+    fields = [
+        ":".join(
+            base64.b64encode((p.get(k) or "").encode()).decode()
+            for k in ("type", "text", "imageId")
+        )
+        for p in paragraphs
+    ]
+    with tempfile.TemporaryDirectory() as tmp:
+        page = Path(tmp) / "source.png"
+        with Image.open(io.BytesIO(image)) as src:
+            if not (
+                400 <= src.width <= 4500
+                and 400 <= src.height <= 4500
+                and src.width * src.height <= 12000000
+            ):
+                raise ValueError("invalid publisher dimensions")
+            src.convert("RGB").save(page)
+        output = java(
+            engine, "pressreaderengine.PublisherCheck", "\n".join(fields), str(page)
+        )
+    boundary = next(
+        (i for i, line in enumerate(output[1:], 1) if ":" not in line), len(output)
+    )
+    if (
+        not output
+        or not output[0].startswith("VERIFIED ")
+        or not rows
+        or output[boundary:] != rows
+    ):
+        raise ValueError("unverified publisher grid")
+    found = {}
+    for line in output[1:boundary]:
+        key, encoded = line.split(":", 1)
+        if key in found:
+            raise ValueError("duplicate publisher clue")
+        found[key] = base64.b64decode(encoded, validate=True).decode()
+    if set(found) != {
+        k[0] + "_" + k[1:] for group in keys(rows).values() for k in group
+    }:
+        raise ValueError("publisher keys")
+    return output[0], found
+
+
+def publisher(engine, kind, data, rows, image=None):
+    if kind == "json":
+        if not image:
+            raise ValueError("missing publisher grid")
+        return verify_press(engine, image, data, rows)[1]
     official, expected = structured(kind, data)
     if (official and rows != official) or keys(rows) != expected:
         raise ValueError("publisher mismatch")
@@ -37,21 +114,6 @@ def publisher(engine, kind, data, rows):
                 m = re.fullmatch(r"([0-9]+)\.\s*(.+)", line.strip())
                 if m:
                     found[d + "_" + m[1]] = html.unescape(m[2])
-    else:
-        ps = json.loads(data)["paragraphs"]
-        for i, p in enumerate(ps):
-            for d, title in [("H", "מאוזן:"), ("V", "מאונך:")]:
-                if p.get("text", "").strip() != title:
-                    continue
-                for line in java(
-                    engine,
-                    "pressreaderengine.Article",
-                    ",".join(k[1:] for k in expected[d]) + "\n" + ps[i + 1]["text"],
-                ):
-                    num, text = line.split(" ", 1)
-                    if d + "_" + num in found:
-                        raise ValueError("duplicate")
-                    found[d + "_" + num] = text
     if set(found) != {k[0] + "_" + k[1:] for k in expected["H"] + expected["V"]}:
         raise ValueError("missing printed numbers")
     return found
@@ -67,18 +129,24 @@ def inventory(review, state):
                 "select issue,kind,data from files join blobs using(hash) where kind in ('html','json')"
             )
         }
+        images = {
+            i: data
+            for i, data in db.execute(
+                "select issue,data from files join blobs using(hash) where route='pressreader' and kind!='json'"
+            )
+        }
     refs = {}
     for p in review.glob("*/result.json"):
         result = json.loads(p.read_text())
-        if result["issue"] in meta:
+        if result["issue"] in meta and not result["grid_only"]:
             rows = result["grid"]["rows"]
             if refs.setdefault(result["issue"], rows) != rows:
                 raise ValueError("multiple grid layouts")
-    return meta, refs
+    return meta, refs, images
 
 
 def check(drafts, engine, review, state):
-    meta, refs = inventory(review, state)
+    meta, refs, images = inventory(review, state)
     with sqlite3.connect(
         (drafts / "drafts.db").resolve().as_uri() + "?mode=ro", uri=True
     ) as db:
@@ -117,7 +185,9 @@ def check(drafts, engine, review, state):
         total += len(c["clues"])
         unknown += c["issueKey"] is None
         if r["issue"] in meta:
-            truth = publisher(engine, *meta[r["issue"]], refs[r["issue"]])
+            truth = publisher(
+                engine, *meta[r["issue"]], refs[r["issue"]], images.get(r["issue"])
+            )
 
             def letters(s):
                 return re.sub("[^א-ת]", "", s)

@@ -233,7 +233,9 @@ def parse_response(model, expected, body, series="", lines=(), source_order=Fals
                 numeric = printed
             if row.get("lengthRtl") and parts(row["lengthRtl"])[::-1] != numeric:
                 raise ValueError("rtl")
-            if not numeric and not re.search(r"(?:ראה|ראו|ר[׳'])\s*\d+", value):
+            if not numeric and not re.search(
+                r"""(?:ראה|ראו|ר[׳'])\s*[:–—-]?\s*["׳״']?\s*\d+""", value
+            ):
                 raise ValueError("missing_length")
             if (
                 model == MODELS[0]
@@ -283,6 +285,49 @@ def slots(rows):
     return lengths
 
 
+def logical_check(engine, rows, text):
+    """Re-evaluate the fresh transcription with the QA app's linked-entry rules."""
+    import base64
+
+    from check_drafts import java
+
+    if set(text) != set(slots(rows)):
+        raise ValueError("incomplete logical input")
+    data = (
+        "/".join(rows)
+        + " "
+        + " ".join(
+            k + ":" + base64.b64encode(v.encode()).decode() for k, v in text.items()
+        )
+    )
+    (output,) = java(engine, "LogicalCheck", data)
+    accepted, refs, groups = output.split("|")
+    valid = set(filter(None, accepted.split(",")))
+    references = set(filter(None, refs.split(",")))
+    if not (valid | references) <= text.keys():
+        raise ValueError("unexpected logical key")
+    linked = []
+    for group in filter(None, groups.split(";")):
+        primary, keys, total = group.split(":")
+        members = keys.split(",")
+        if primary not in members or not set(members) <= text.keys():
+            raise ValueError("invalid logical group")
+        linked.append({"primary": primary, "members": members, "printed": int(total)})
+    return valid, references, linked
+
+
+def assess(text, rows, engine):
+    flags = warnings(text, slots(rows))
+    if not engine or set(text) != set(slots(rows)):
+        return flags, []
+    valid, refs, groups = logical_check(engine, rows, text)
+    for k in valid:
+        flags.pop(k, None)
+    for k in refs - valid:
+        flags[k] = "unresolved_reference"
+    return flags, groups
+
+
 def warnings(text, lengths):
     flags = {}
     for k, s in text.items():
@@ -297,13 +342,27 @@ def warnings(text, lengths):
     return flags
 
 
-def chain(expected, page, transport, lengths, series="", lines=(), source_order=False):
+def chain(
+    expected,
+    page,
+    transport,
+    lengths,
+    series="",
+    lines=(),
+    source_order=False,
+    engine=None,
+    rows=None,
+):
     attempts = []
     for model in MODELS:
         try:
             reply = transport(model, request(model, expected, page, series))
             values = parse_response(model, expected, reply, series, lines, source_order)
-            if any(v != "linked_review" for v in warnings(values, lengths).values()):
+            if engine and rows:
+                flags, _ = assess(values, rows, engine)
+                if flags:
+                    raise ValueError("grid or linked length")
+            elif warnings(values, lengths):
                 raise ValueError("grid_length")
         except (ValueError, TypeError, IndexError, KeyError, OSError, AttributeError):
             attempts.append([model, "rejected"])
@@ -356,7 +415,7 @@ def payload(result, text):
     }
 
 
-def process(folder, tessdata, replay, official):
+def process(folder, tessdata, replay, official, engine=None):
     r = json.loads((folder / "result.json").read_text())
     if r["grid_only"] or r["issue"] in RETIRED_ISSUES:
         return None
@@ -391,6 +450,8 @@ def process(folder, tessdata, replay, official):
             slots(r["grid"]["rows"]),
             series,
             lines,
+            engine=engine,
+            rows=r["grid"]["rows"],
         )
     source = "replay" if text else "tesseract"
     if r["issue"] in official:
@@ -399,9 +460,11 @@ def process(folder, tessdata, replay, official):
     if not text:
         text = local_text(folder, r, tessdata)
     missing = sorted(set(expected["H"] + expected["V"]) - text.keys())
+    flags, links = assess(text, r["grid"]["rows"], engine)
     return {
         "review": True,
-        "warnings": warnings(text, slots(r["grid"]["rows"])),
+        "links": links,
+        "warnings": flags,
         "source": source,
         "attempts": attempts,
         "missing": missing,
@@ -419,10 +482,12 @@ def run(review, output, tessdata, replay=None, state=None, engine=None):
     if bool(state) != bool(engine):
         raise ValueError("supply both state and engine")
     if state:
-        meta, refs = inventory(review, state)
+        meta, refs, images = inventory(review, state)
         for issue in meta.keys() & refs.keys():
             try:
-                official[issue] = publisher(engine, *meta[issue], refs[issue])
+                official[issue] = publisher(
+                    engine, *meta[issue], refs[issue], images.get(issue)
+                )
             except (ValueError, IndexError, KeyError, subprocess.SubprocessError):
                 print(issue, "publisher rejected")
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
@@ -434,7 +499,7 @@ def run(review, output, tessdata, replay=None, state=None, engine=None):
         )
         for path in sorted(review.glob("*/result.json")):
             try:
-                item = process(path.parent, tessdata, replay, official)
+                item = process(path.parent, tessdata, replay, official, engine)
                 if item is None:
                     continue
                 with db:
