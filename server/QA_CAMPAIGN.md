@@ -47,6 +47,21 @@ have its Anthropic, OpenAI and Firebase lookup secrets. Check credential lifetim
 provider model access, current standard tariffs, credit availability and Worker
 quota before enabling. A health response only checks version labels.
 
+Optional credential check before any paid approval:
+
+    python qa_probe.py
+
+The probe prints only booleans and the names of missing environment variables.
+It checks the pinned Worker health contract and then sends deliberately invalid
+JSON to its two authenticated decode routes. The reviewed Worker must reject
+this before inference. Gemini checks use only the models.get metadata endpoint.
+The probe never sends puzzle data, invokes a model or writes to Firebase.
+It checks access to the authentication routes, not the provider billing account
+or upstream API key status. The transport requires direct HTTPS with verified
+TLS; a successful browser or proxy health check alone does not establish
+connectivity from the campaign runtime. Keep credentials in a trusted runtime,
+never in command arguments, source files, chat or logs.
+
 Only after separate paid approval, set HIGI_QA_APPROVAL to ALLOW_ONE_USD2_CAMPAIGN
 and add --live to the preflight command. Both switches are necessary. The command
 rebuilds the plan, checks /health and creates an exclusive started marker.
