@@ -180,3 +180,40 @@ page. The job returns nonzero for unpaired issues or failed processing.
 Text and images in SQLite are private local data in plaintext. Protect the
 volume and backups. This is a single-host QA store with no cloud deployment,
 scheduler, network listener, paid inference, Firebase writes or distribution.
+
+## Phone fallback contract and offline checks
+
+The phone does not need the private worker to be online. Its normal canonical
+lookup is the only handoff. Never create a pending canonical record. The server
+must never claim or release canonicalProcessing, consume canonicalAiAttempts,
+mark decodeFailures, or clear existing phone state. Those operations can block
+normal decoding. On a miss the unchanged phone follows its own checks immediately.
+No cloud wait or app-side timeout was added. Existing device restrictions and
+loss of Firebase connectivity still apply. Concurrent inference can duplicate
+cost even if there is only one committed result.
+
+Run from server with a private snapshot and the trusted source archive.
+
+```sh
+python -m unittest -q
+python probe_claims.py "$PRIVATE_SOURCE_ZIP"
+python fallback.py --state "$state" --private "$private"
+```
+
+The claims probe also accepts --compiler /path/to/kotlin/lib. It compiles the
+original reservation, attempt and release methods with an in-memory transaction
+double. It does not run the Android UI or Firebase emulator. The fallback CLI
+reads private snapshots read-only. All current drafts are review-only and must
+leave the simulated shared database empty. Only tests construct approved fixtures.
+
+The deliver function looks up an exact stored version by issue, route and image
+digest. Only independently resolved source variants with matching identities
+and validated, complete, approved data may reach create_if_clear. Never infer a
+source key from a dated series alone. A trusted resolver must supply matching
+historical, source-match and moderation aliases. No automated approval exists.
+The local SQLite double checks those keys, processing state, existing records
+and edits inside its insert transaction. A live adapter must provide equivalent
+atomic guarantees or leave the result private. A separate read followed by an
+unconditional set is unsafe. On uncertain commit never delete or overwrite.
+An existing result wins on retry. Local tests cannot guarantee the behaviour
+of a future Firebase adapter, permissions or network. No live writer is installed.
