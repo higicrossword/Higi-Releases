@@ -134,3 +134,49 @@ It does not emulate Firebase, test an Android import or certify text accuracy.
 The publisher comparison only measures Hebrew letters and is independent only
 when the tested text came from another source. To measure raw OCR omit both
 state and engine from decode.py and still pass them to check_drafts.py.
+
+## Incremental private QA job
+
+Rebuild engine.jar with this revision. Use a persistent local directory outside the
+checkout, owned by the service account with mode 0700. Run scan.py first. The
+following commands work offline against its snapshot.
+
+```sh
+private="$HOME/.local/state/higi-private"
+python private_job.py --state "$state" --private "$private" --engine engine.jar --tessdata "$TESSDATA_DIR"
+python audit_private.py --state "$state" --private "$private" --engine engine.jar
+```
+
+Pass --resolve-groups to private_job.py to enable a public Groups lookup for
+unresolved non-catalogue sources. It reads the visible listing, thread and
+attachments and requires an exact SHA-256 match to a stored source. This can
+redownload files. It uses the Kotlin catalogue and weekly parser with the JVM
+HTTP function disabled. The helper runs with Israel time. It derives a date from
+the listing only when the app parser needs a hint. Do not replay relative date
+labels with a different clock. Ambiguous results stay unresolved. Resolved
+bindings are cached by issue and source digest. The helper uses baseline
+catalogue routines. The collector applies the active-source filter separately.
+
+A non-catalogue puzzle that computes a known series key, or two distinct
+collector issues computing one dynamic key, are held for review with a null
+issueKey. Never merge by date, grid shape or computed title. Inspect identity
+in the draft for the computed value and variant key. Cached identities can be
+used offline on subsequent runs. No changes are made to the mobile catalogue.
+
+The private.db SQLite file contains source pages, grid and crop coordinates,
+identity records and append-only draft versions. Each successful page is
+committed independently under a SQLite write lock. Run one job per local
+directory. A failed transaction leaves earlier versions intact. Supply --locks
+on each invocation using the same manual coordinate format as analyze.py.
+Changed source bytes, lock entries, helper, Hebrew data, processing code or
+binding can cause a new version. Keep the same jar across restarts. New
+metadata can reuse saved geometry. Existing review folders are separate.
+Run audit_private.py against the current snapshot to check the newest rows
+per source, overlaps, IDs and JVM compatibility. A clean integrity check
+does not clear text warnings or authorize publication.
+
+A standalone HTML article or grid-only route still needs its matching visual
+page. The job returns nonzero for unpaired issues or failed processing.
+Text and images in SQLite are private local data in plaintext. Protect the
+volume and backups. This is a single-host QA store with no cloud deployment,
+scheduler, network listener, paid inference, Firebase writes or distribution.

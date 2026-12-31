@@ -46,6 +46,64 @@ def build(archive, workflow, compiler, output):
             if name == "Segments250":
                 code = code.split("    fun refine(")[0] + "\n}"
             (d / (name + ".kt")).write_text(code)
+        for name in (
+            "WeeklyCrosswordsFetcher",
+            "CrosswordCatalog",
+            "AutoSolutionMatcher",
+        ):
+            (entry,) = [
+                k
+                for k in z.namelist()
+                if k.endswith(
+                    "/app/src/main/java/com/example/hebrewcrossword/" + name + ".kt"
+                )
+            ]
+            code = z.read(entry).decode()
+            if name == "WeeklyCrosswordsFetcher":
+                code = (
+                    code[: code.index("    private fun get(url:")]
+                    + '    private fun get(url:String):String = error("offline")\n'
+                    + code[code.index("    private fun absoluteGroupsUrl") :]
+                )
+            if name == "AutoSolutionMatcher":
+                header = code[: code.index("    data class DateParts")]
+                fields = [
+                    s
+                    for s in code.splitlines()
+                    if "data class DateParts" in s or "private val dateRegex" in s
+                ]
+                code = (
+                    header
+                    + "\n".join(fields)
+                    + "\n"
+                    + code[
+                        code.index("    fun parseDate(") : code.index(
+                            "    private fun shiftDate("
+                        )
+                    ]
+                    + "}"
+                )
+            (d / (name + ".kt")).write_text(code)
+        (d / "Identity.kt").write_text("""
+package com.example.hebrewcrossword
+object Identity {
+    @JvmStatic fun main(args:Array<String>){
+        java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone("Asia/Jerusalem"))
+        val input=System.`in`.bufferedReader()
+        val url=input.readLine()
+        val subject=input.readLine()
+        val listing=String(java.util.Base64.getDecoder().decode(input.readLine()),Charsets.UTF_8)
+        val hint=WeeklyCrosswordsFetcher.recentListingDateHints(listing)[url]
+        val page=input.readText()
+        val items=WeeklyCrosswordsFetcher.parseThreadItems(page,url,subject,hint)
+        for(item in items){
+            val issue=CrosswordCatalog.issueKey(item) ?: continue
+            val source=CrosswordCatalog.sourceKey(item) ?: continue
+            println(issue+" "+source)
+        }
+    }
+}
+""")
         # Compile the application's own wire key and signature methods for QA.
         for name in ("PressReaderClueText", "PressReaderBidiFallback"):
             (entry,) = [
