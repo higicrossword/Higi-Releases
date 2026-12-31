@@ -67,7 +67,7 @@ class FallbackTests(unittest.TestCase):
         store = Mock()
         self.assertEqual(f.handoff(self.target, None, store), "regular")
         draft, result = self.outcome
-        for state in ("missing", "partial", "warnings", "review"):
+        for state in ("missing", "partial", "warnings", "review", "length_review"):
             self.assertEqual(
                 f.handoff(self.target, (draft | {state: True}, result), store),
                 "regular",

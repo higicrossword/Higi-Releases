@@ -224,6 +224,7 @@ def run(state, private, engine, tessdata, locks=None, resolve_groups=False):
                 Path(__file__),
                 Path(analyze.__file__),
                 Path(decode.__file__),
+                Path(decode.length_ocr.__file__),
                 Path(publisher.__code__.co_filename),
             ]
         ]

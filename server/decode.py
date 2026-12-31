@@ -12,6 +12,7 @@ from pathlib import Path
 
 from PIL import Image, ImageOps
 
+import length_ocr
 from analyze import exclusive, keys
 from sources import RETIRED_ISSUES
 
@@ -132,41 +133,51 @@ def wrapped(field, lines, number, clue, following):
     return False
 
 
-def request(model, expected, page, series=""):
+def request(model, expected, page, series="", engine=None):
     import base64
 
     image = base64.b64encode(page).decode("ascii")
-    numbers = {d: [int(k[1:]) for k in ks] for d, ks in expected.items()}
+    numbers = {d: sorted(int(k[1:]) for k in ks) for d, ks in expected.items()}
     if model not in MODELS:
         raise ValueError("model")
     if model.startswith("gemini"):
-        prompt = (
-            "Transcribe Hebrew crossword clues only. Preserve printed annotations and numerical lengths in text. "
-            "Return JSON with horizontal and vertical arrays of objects with number and text. "
-            "No answers or coordinates. Required numbers: "
-            + json.dumps({"horizontal": numbers["H"], "vertical": numbers["V"]})
-        )
-        if series == MAARIV:
-            prompt += " Separate clue numbers from lengths. Keep direction references. Read each tuple from its left edge toward its right, ignoring comma spacing. Keep digits together and join wrapped parts top to bottom within the same clue."
+        if engine:
+            from check_drafts import java
+
+            data = "".join(",".join(map(str, numbers[d])) + "\n" for d in "HV")
+            prompt = "\n".join(java(engine, "FullPrompt", data, series))
+            if "lengths_right_to_left" not in prompt:
+                raise ValueError("prompt")
+        else:
+            # Schema stub for offline fixtures without the private JVM.
+            prompt = (
+                "Hebrew clues only. Return printed_counts, horizontal and vertical arrays with number, text, lengths_right_to_left and independently read printed_lengths for each multi-part tuple. "
+                + json.dumps(numbers)
+            )
+            if series == MAARIV:
+                prompt += " Read printed tuple from left to right, joining wrapped parts within the clue."
         return {
             "contents": [
                 {
                     "parts": [
-                        {"text": prompt},
                         {"inline_data": {"mime_type": "image/png", "data": image}},
+                        {"text": prompt},
                     ]
                 }
             ],
-            "generationConfig": {"responseMimeType": "application/json"},
+            "generationConfig": {
+                "responseMimeType": "application/json",
+                "maxOutputTokens": 16000 if model == MODELS[1] else 8192,
+            },
         }
-    hint = "Local OCR will find printed clue positions. Return ONLY verbatim Hebrew clue text. Never return coordinates, row geometry or crop boxes."
-    if series == MAARIV:
-        hint = (
-            "Maariv: read length from LEFT edge to RIGHT, ignoring comma spaces. "
-            + hint[:130]
-        )
     return {
-        "title": hint,
+        **(
+            {
+                "title": "Maariv: length starts at the LEFT curved edge of each printed tuple. Scan toward its RIGHT edge. Ignore comma spacing. Join wrapped tuples only within the same clue."
+            }
+            if series == MAARIV
+            else {}
+        ),
         "language": "he",
         "readingDirection": "rtl",
         "images": ["data:image/png;base64," + image],
@@ -174,7 +185,8 @@ def request(model, expected, page, series=""):
         "downNumbers": numbers["V"],
         "model": model,
         "reasoningEffort": "low",
-        "diagnosticModelOverride": model == MODELS[0],
+        "diagnosticModelOverride": False,
+        "diagnosticPromptVariant": "current",
         "decodeFormat": "exact-clue-keys-text-v1",
         "geometry": False,
     }
@@ -189,6 +201,27 @@ def parts(value):
     if any(n < 1 or n > 40 for n in nums):
         raise ValueError("range")
     return nums
+
+
+def spatial(row):
+    def array(key):
+        raw = row.get(key, [])
+        if not isinstance(raw, list) or any(
+            type(x) not in (str, int) or not re.fullmatch("[1-9][0-9]?", str(x).strip())
+            for x in raw
+        ):
+            raise ValueError("length array")
+        return [int(x) for x in raw]
+
+    rtl = (
+        array("lengths_right_to_left")
+        if "lengths_right_to_left" in row
+        else array("word_lengths_rtl")
+    )
+    printed = array("printed_lengths")
+    if (printed or len(rtl) > 1) and printed != rtl[::-1]:
+        raise ValueError("length verification")
+    return rtl[::-1]
 
 
 def parse_response(model, expected, body, series="", lines=(), source_order=False):
@@ -209,6 +242,10 @@ def parse_response(model, expected, body, series="", lines=(), source_order=Fals
     fields = ["horizontal", "vertical"] if gem else ["across", "down"]
     out = {}
     for d, field in zip("HV", fields, strict=True):
+        if gem and "printed_counts" in body:
+            count = body["printed_counts"][field]
+            if type(count) != int or count != len(expected[d]):
+                raise ValueError("printed count")
         for row in body[field]:
             n = row["number"]
             k = d + str(n)
@@ -222,6 +259,15 @@ def parse_response(model, expected, body, series="", lines=(), source_order=Fals
             ):
                 raise ValueError("text")
             value = re.sub(r"^\s*" + str(n) + r"[.)]\s*", "", value).strip()
+            if gem:
+                value = re.sub(
+                    r"\([0-9,.; ]+\)\s*$", lambda m: re.sub("[.;]", ",", m[0]), value
+                )
+                verified = spatial(row)
+                if verified:
+                    if row.get("length") and parts(row["length"]) != verified:
+                        raise ValueError("length conflict")
+                    row = dict(row, length=",".join(map(str, verified)))
             inline = re.search(r"\([0-9, ]+\)\s*$", value)
             numeric = parts(inline.group()) if inline else None
             if row.get("length"):
@@ -356,7 +402,7 @@ def chain(
     attempts = []
     for model in MODELS:
         try:
-            reply = transport(model, request(model, expected, page, series))
+            reply = transport(model, request(model, expected, page, series, engine))
             values = parse_response(model, expected, reply, series, lines, source_order)
             if engine and rows:
                 flags, _ = assess(values, rows, engine)
@@ -364,7 +410,15 @@ def chain(
                     raise ValueError("grid or linked length")
             elif warnings(values, lengths):
                 raise ValueError("grid_length")
-        except (ValueError, TypeError, IndexError, KeyError, OSError, AttributeError):
+        except (
+            ValueError,
+            TypeError,
+            IndexError,
+            KeyError,
+            OSError,
+            AttributeError,
+            subprocess.SubprocessError,
+        ):
             attempts.append([model, "rejected"])
             continue
         return values, attempts + [[model, "accepted"]]
@@ -461,7 +515,13 @@ def process(folder, tessdata, replay, official, engine=None):
         text = local_text(folder, r, tessdata)
     missing = sorted(set(expected["H"] + expected["V"]) - text.keys())
     flags, links = assess(text, r["grid"]["rows"], engine)
+    evidence = {}
+    if source == "tesseract" and flags:
+        evidence = length_ocr.review(folder, r, text, flags, slots(r["grid"]["rows"]))
+        if any(item["applied"] for item in evidence.values()):
+            flags, links = assess(text, r["grid"]["rows"], engine)
     return {
+        **({"length_review": evidence} if evidence else {}),
         "review": True,
         "links": links,
         "warnings": flags,

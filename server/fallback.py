@@ -52,6 +52,7 @@ def validated(target, draft, result):
         or result["review"] is not False
         or draft["missing"]
         or draft["warnings"]
+        or draft.get("length_review")
         or draft["partial"]
         or result["manual"]
         or result["missing"]

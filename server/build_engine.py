@@ -9,7 +9,51 @@ import zipfile
 from pathlib import Path
 
 
-def build(archive, workflow, compiler, output):
+def prompt_helper(d, z, series_patch):
+    if (
+        hashlib.sha256(series_patch.read_bytes()).hexdigest()
+        != "0768fe0b9ac2893b41fe9725d42f53dc1aaa6be396bc4911baf06b5e86572886"
+    ):
+        raise ValueError("unexpected series patch")
+    series = (
+        series_patch.read_text()
+        .split("files[src/'SeriesPrompt.kt']=r'''")[1]
+        .split("'''")[0]
+    )
+    (entry,) = [
+        k for k in z.namelist() if k.endswith("/hebrewcrossword/GeminiSmartOcr.kt")
+    ]
+    src = z.read(entry).decode()
+    block = (
+        src[src.index("        val retryText = if (retry)") :].split(
+            '""".trimIndent()', 1
+        )[0]
+        + '""".trimIndent()'
+    )
+    block = "\n".join(
+        line for line in block.splitlines() if "val effectiveModel =" not in line
+    )
+    (d / "FullPrompt.kt").write_text(
+        series
+        + """
+object FullPrompt {
+    @JvmStatic fun main(args:Array<String>) {
+        fun numbers()=readln().split(",").filter { it.isNotBlank() }.map { it.toInt() }
+        val requestedHorizontal=numbers()
+        val requestedVertical=numbers()
+        val retry=false
+        val verifyPrintedLengthsOverride:Boolean?=null
+"""
+        + block
+        + """
+        println(SeriesPrompt.resolve(args.single(),null).render(prompt))
+    }
+}
+"""
+    )
+
+
+def build(archive, workflow, compiler, output, series_patch=None):
     if (
         hashlib.sha256(archive.read_bytes()).hexdigest()
         != "ad14647edf7facd1d20309cfd2ae48cca779288ad06488c4d80b2404d8933dd7"
@@ -17,6 +61,8 @@ def build(archive, workflow, compiler, output):
         raise ValueError("unexpected source archive")
     with tempfile.TemporaryDirectory() as t, zipfile.ZipFile(archive) as z:
         d = Path(t)
+        if series_patch:
+            prompt_helper(d, z, series_patch)
         for name in [
             "GridAnalysis",
             "MakorRishonGridTemplate",
@@ -319,4 +365,5 @@ if __name__ == "__main__":
     p.add_argument("workflow", type=Path)
     p.add_argument("--compiler", type=Path)
     p.add_argument("--output", type=Path, default=Path("engine.jar"))
+    p.add_argument("--series-patch", type=Path)
     build(**vars(p.parse_args()))

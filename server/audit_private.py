@@ -114,6 +114,30 @@ def audit(state, private, engine):
                 ):
                     raise ValueError("publisher verification")
                 counts["pressreader_verified"] += 1
+            for key, reading in item.get("length_review", {}).items():
+                nums = reading["printed"]
+                actual = c["clues"][key[0] + "_" + key[1:]]
+                if (
+                    item["source"] != "tesseract"
+                    or not item["review"]
+                    or key in result["manual"]
+                    or key not in segments
+                    or not nums
+                    or any(type(n) != int or not 1 <= n <= 99 for n in nums)
+                    or sum(nums) != lengths[key]
+                    or type(reading["applied"]) != bool
+                    or not reading["original"]
+                ):
+                    raise ValueError("invalid length evidence")
+                if reading["applied"]:
+                    if key in flags or not actual.endswith(
+                        "(" + ",".join(map(str, nums)) + ")"
+                    ):
+                        raise ValueError("incorrect length edit")
+                    counts["length_edits"] += 1
+                elif key not in flags or actual != reading["original"]:
+                    raise ValueError("unresolved length edit")
+                counts["length_readings"] += 1
             counts.update(flags.values())
             counts[identity["status"]] += 1
             counts["clues"] += len(c["clues"])

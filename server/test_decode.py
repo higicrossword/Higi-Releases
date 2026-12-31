@@ -122,7 +122,7 @@ class Maariv(unittest.TestCase):
             if model == d.MODELS[0]:
                 self.assertTrue(request["title"].startswith("Maariv:"))
                 raise ConnectionError
-            self.assertIn("tuple", request["contents"][0]["parts"][0]["text"])
+            self.assertIn("tuple", request["contents"][0]["parts"][-1]["text"])
             return mock(model)
 
         text, history = d.chain(EXPECTED, b"test", provider, LENGTHS, d.MAARIV)

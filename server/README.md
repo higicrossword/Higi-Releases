@@ -53,7 +53,7 @@ ownership logic from the checked-out QA workflow. Only use trusted build inputs.
 The workflow is read as text. No workflow, Android build or model API is invoked.
 
 ```sh
-python build_engine.py "$PRIVATE_SOURCE_ZIP" ../.github/workflows/higi-v240-claude-admin.yml
+python build_engine.py "$PRIVATE_SOURCE_ZIP" ../.github/workflows/higi-v240-claude-admin.yml --series-patch ../cloud-patches/v240-series-prompts.py
 state="$HOME/.local/state/higi-collector"
 out="$HOME/.local/state/higi-review-$(date +%s)"
 python analyze.py --state "$state" --output "$out" --engine engine.jar --tessdata "$TESSDATA_DIR"
@@ -114,6 +114,24 @@ boundaries. GridVerification must independently verify the publisher image
 and agree with every cell in the Groups grid. Ambiguity goes to review. The remaining pages use local Hebrew Tesseract. A grid-only
 image is a cross-check of the corresponding page and has no independent crops.
 Without that page this stage cannot generate an article-only draft.
+
+For flagged local Hebrew OCR lengths, install English Tesseract data in the
+default search path. The last automatic segment is read at three scales.
+Two identical complete tuples, no conflicting complete read and a matching
+slot sum are required. The grid never supplies digits. Ambiguous suffixes
+stay flagged. Missing English OCR leaves the warnings in place. Review the
+private length_review records for the original text, physical LTR parts and
+edit status. Any such record blocks handoff, even after clearing warnings.
+Use a fresh QA directory after changing Tesseract or its English data.
+
+The series patch argument above is required for full-page Gemini replay
+with a JVM helper. It extracts the pinned SeriesPrompt source without
+executing the patch. Rebuild older jars before replay. Without an engine
+the request is only a fixture stub. The full-page helper covers the initial
+prompt. Image encoding, partial repair and multi-image prompts may differ.
+When supplied, printed counts must match both grid directions. Multi-part
+RTL arrays require independent printed order confirmation. Legacy inline
+fixtures remain readable. Conflicts reject the attempt and advance the chain.
 
 For offline simulation, supply `--replay /private/responses` with a subdirectory
 named after each review input directory and UTF-8 files named MODEL.json.
