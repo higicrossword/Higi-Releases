@@ -544,7 +544,7 @@ def payload(result, text):
     }
 
 
-def process(folder, tessdata, replay, official, engine=None):
+def process(folder, tessdata, replay, official, engine=None, *, transport=None):
     r = json.loads((folder / "result.json").read_text())
     if r["grid_only"] or r["issue"] in RETIRED_ISSUES:
         return None
@@ -592,7 +592,7 @@ def process(folder, tessdata, replay, official, engine=None):
             text, attempts = chain(
                 expected,
                 group,
-                read,
+                transport if transport is not None else read,
                 slots(r["grid"]["rows"]),
                 series,
                 lines,
@@ -635,7 +635,7 @@ def process(folder, tessdata, replay, official, engine=None):
                         attempts.append(["selected_geometry", "rejected"])
                         selection.clear()
                         text = {}
-    source = "replay" if text else "tesseract"
+    source = ("provider" if transport is not None else "replay") if text else "tesseract"
     if r["issue"] in official:
         source = "publisher"
         text = {k.replace("_", ""): v for k, v in official[r["issue"]].items()}
