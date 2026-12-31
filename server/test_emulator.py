@@ -141,3 +141,13 @@ class FirebaseTests(unittest.TestCase):
         self.write(phone)
         self.assertEqual(self.submit(), "phone_state")
         self.assertEqual(self.read(), phone)
+
+    def test_replay_never_takes_a_phone_slot(self):
+        draft, result = self.outcome
+        for selection in ({"index": 0}, {"index": 1, "missing": ["H1"]}):
+            replay = draft | {"source": "replay", "selection": selection}
+            self.assertEqual(
+                f.handoff(self.target, (replay, result), self.store), "regular"
+            )
+            self.assertEqual(self.read(), self.base)
+        self.assertEqual(self.submit(), "created")

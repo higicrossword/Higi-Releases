@@ -102,18 +102,20 @@ class Contract(unittest.TestCase):
                     return mock(model)
                 raise KeyError()
 
-            _, log = d.chain(EXPECTED, b"", replay, LENGTHS)
+            _, log = d.chain(EXPECTED, b"fixture", replay, LENGTHS)
             self.assertEqual(
                 log[-2:], [[d.MODELS[1], "rejected"], [d.MODELS[2], "accepted"]]
             )
 
     def test_workers(self):
         for model in d.MODELS[::2]:
-            obj = d.request(model, EXPECTED, b"", "GUEST_AVISHAI")
+            obj = d.request(model, EXPECTED, b"fixture", "GUEST_AVISHAI")
             self.assertFalse(obj["diagnosticModelOverride"])
             self.assertNotIn("title", obj)
             self.assertTrue(
-                d.request(model, EXPECTED, b"", d.MAARIV)["title"].startswith("Maariv:")
+                d.request(model, EXPECTED, b"fixture", d.MAARIV)["title"].startswith(
+                    "Maariv:"
+                )
             )
 
     @unittest.skipUnless(os.getenv("HIGI_QA_ENGINE"), "private QA engine")

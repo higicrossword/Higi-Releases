@@ -13,6 +13,7 @@ from pathlib import Path
 from PIL import Image, ImageOps
 
 import length_ocr
+import replay_images as images
 from analyze import exclusive, keys
 from sources import RETIRED_ISSUES
 
@@ -134,14 +135,14 @@ def wrapped(field, lines, number, clue, following):
 
 
 def request(model, expected, page, series="", engine=None):
-    import base64
-
-    image = base64.b64encode(page).decode("ascii")
+    group = images.pages(page)
     numbers = {d: sorted(int(k[1:]) for k in ks) for d, ks in expected.items()}
     if model not in MODELS:
         raise ValueError("model")
     if model.startswith("gemini"):
-        if engine:
+        if len(group) > 1:
+            content = images.multi(group, numbers, series, engine)
+        elif engine:
             from check_drafts import java
 
             data = "".join(",".join(map(str, numbers[d])) + "\n" for d in "HV")
@@ -156,20 +157,9 @@ def request(model, expected, page, series="", engine=None):
             )
             if series == MAARIV:
                 prompt += " Read printed tuple from left to right, joining wrapped parts within the clue."
-        return {
-            "contents": [
-                {
-                    "parts": [
-                        {"inline_data": {"mime_type": "image/png", "data": image}},
-                        {"text": prompt},
-                    ]
-                }
-            ],
-            "generationConfig": {
-                "responseMimeType": "application/json",
-                "maxOutputTokens": 16000 if model == MODELS[1] else 8192,
-            },
-        }
+        if len(group) == 1:
+            content = [images.part(group[0]), {"text": prompt}]
+        return gemini_request(model, content)
     return {
         **(
             {
@@ -180,7 +170,7 @@ def request(model, expected, page, series="", engine=None):
         ),
         "language": "he",
         "readingDirection": "rtl",
-        "images": ["data:image/png;base64," + image],
+        "images": [images.worker_image(raw) for raw in group[:3]],
         "acrossNumbers": numbers["H"],
         "downNumbers": numbers["V"],
         "model": model,
@@ -224,7 +214,17 @@ def spatial(row):
     return rtl[::-1]
 
 
-def parse_response(model, expected, body, series="", lines=(), source_order=False):
+def gemini_request(model, content):
+    return {
+        "contents": [{"parts": content}],
+        "generationConfig": {
+            "responseMimeType": "application/json",
+            "maxOutputTokens": 16000 if model == MODELS[1] else 8192,
+        },
+    }
+
+
+def unpack(model, body):
     if (
         not isinstance(body, dict)
         or body.get("model", model) != model
@@ -239,69 +239,94 @@ def parse_response(model, expected, body, series="", lines=(), source_order=Fals
         body = json.loads(
             "".join(p["text"] for p in item["content"]["parts"] if not p.get("thought"))
         )
+    if not isinstance(body, dict) or (
+        gem and not {"horizontal", "vertical"}.intersection(body)
+    ):
+        raise ValueError("root")
+    return body
+
+
+def parse_response(model, expected, body, series="", lines=(), source_order=False):
+    return parse_root(model, expected, unpack(model, body), series, lines, source_order)
+
+
+def parse_root(model, expected, body, series, lines, source_order, partial=False):
+    gem = model.startswith("gemini")
     fields = ["horizontal", "vertical"] if gem else ["across", "down"]
     out = {}
+    seen = set()
     for d, field in zip("HV", fields, strict=True):
         if gem and "printed_counts" in body:
             count = body["printed_counts"][field]
             if type(count) != int or count != len(expected[d]):
                 raise ValueError("printed count")
-        for row in body[field]:
+        entries = body.get(field, [])
+        if not isinstance(entries, list):
+            raise TypeError("section")
+        for row in entries:
             n = row["number"]
             k = d + str(n)
-            if type(n) != int or k not in expected[d] or k in out:
+            if type(n) != int or k not in expected[d] or k in seen:
                 raise ValueError("key")
-            value = row["text" if gem else "clue"]
-            if (
-                not isinstance(value, str)
-                or not re.search("[א-ת]", value)
-                or len(value) > 4000
-            ):
-                raise ValueError("text")
-            value = re.sub(r"^\s*" + str(n) + r"[.)]\s*", "", value).strip()
-            if gem:
-                value = re.sub(
-                    r"\([0-9,.; ]+\)\s*$", lambda m: re.sub("[.;]", ",", m[0]), value
-                )
-                verified = spatial(row)
-                if verified:
-                    if row.get("length") and parts(row["length"]) != verified:
-                        raise ValueError("length conflict")
-                    row = dict(row, length=",".join(map(str, verified)))
-            inline = re.search(r"\([0-9, ]+\)\s*$", value)
-            numeric = parts(inline.group()) if inline else None
-            if row.get("length"):
-                printed = parts(row["length"])
-                if numeric and numeric != printed:
-                    raise ValueError("conflict")
-                if not numeric:
-                    value += " (" + ",".join(map(str, printed)) + ")"
-                numeric = printed
-            if row.get("lengthRtl") and parts(row["lengthRtl"])[::-1] != numeric:
-                raise ValueError("rtl")
-            if not numeric and not re.search(
-                r"""(?:ראה|ראו|ר[׳'])\s*[:–—-]?\s*["׳״']?\s*\d+""", value
-            ):
-                raise ValueError("missing_length")
-            if (
-                model == MODELS[0]
-                and series == MAARIV
-                and row.get("length")
-                and len(numeric) > 1
-            ):
-                following = min(
-                    (int(x[1:]) for x in expected[d] if int(x[1:]) > n), default=None
-                )
-                # Serialize once for the board, which reverses printed parts by default.
-                split = wrapped(row["length"], lines, n, value, following)
-                if split == source_order:
+            seen.add(k)
+            try:
+                value = row["text" if gem else "clue"]
+                if (
+                    not isinstance(value, str)
+                    or not re.search("[א-ת]", value)
+                    or len(value) > 4000
+                ):
+                    raise ValueError("text")
+                value = re.sub(r"^\s*" + str(n) + r"[.)]\s*", "", value).strip()
+                if gem:
                     value = re.sub(
-                        r"\([0-9, ]+\)\s*$",
-                        "(" + ",".join(map(str, numeric[::-1])) + ")",
+                        r"\([0-9,.; ]+\)\s*$",
+                        lambda m: re.sub("[.;]", ",", m[0]),
                         value,
                     )
-            out[k] = value
-    if set(out) != set(expected["H"] + expected["V"]):
+                    verified = spatial(row)
+                    if verified:
+                        if row.get("length") and parts(row["length"]) != verified:
+                            raise ValueError("length conflict")
+                        row = dict(row, length=",".join(map(str, verified)))
+                inline = re.search(r"\([0-9, ]+\)\s*$", value)
+                numeric = parts(inline.group()) if inline else None
+                if row.get("length"):
+                    printed = parts(row["length"])
+                    if numeric and numeric != printed:
+                        raise ValueError("conflict")
+                    if not numeric:
+                        value += " (" + ",".join(map(str, printed)) + ")"
+                    numeric = printed
+                if row.get("lengthRtl") and parts(row["lengthRtl"])[::-1] != numeric:
+                    raise ValueError("rtl")
+                if not numeric and not re.search(
+                    r"""(?:ראה|ראו|ר[׳'])\s*[:–—-]?\s*["׳״']?\s*\d+""", value
+                ):
+                    raise ValueError("missing_length")
+                if (
+                    model == MODELS[0]
+                    and series == MAARIV
+                    and row.get("length")
+                    and len(numeric) > 1
+                ):
+                    following = min(
+                        (int(x[1:]) for x in expected[d] if int(x[1:]) > n),
+                        default=None,
+                    )
+                    # Serialize once for the board, which reverses printed parts by default.
+                    split = wrapped(row["length"], lines, n, value, following)
+                    if split == source_order:
+                        value = re.sub(
+                            r"\([0-9, ]+\)\s*$",
+                            "(" + ",".join(map(str, numeric[::-1])) + ")",
+                            value,
+                        )
+                out[k] = value
+            except (ValueError, KeyError, TypeError):
+                if not partial:
+                    raise
+    if not partial and set(out) != set(expected["H"] + expected["V"]):
         raise ValueError("incomplete")
     return out
 
@@ -398,12 +423,59 @@ def chain(
     source_order=False,
     engine=None,
     rows=None,
+    selection=None,
 ):
+    if selection is not None:
+        selection.clear()
+    try:
+        group = images.pages(page)
+    except ValueError:
+        return {}, [["sources", "rejected"]]
     attempts = []
     for model in MODELS:
         try:
-            reply = transport(model, request(model, expected, page, series, engine))
-            values = parse_response(model, expected, reply, series, lines, source_order)
+            reply = transport(model, request(model, expected, group, series, engine))
+            body = unpack(model, reply)
+            index = images.selected(body, model.startswith("gemini"), len(group))
+            evidence = (
+                (lines(index) if callable(lines) else lines if not index else ())
+                if model == MODELS[0]
+                else ()
+            )
+            primary = model == MODELS[1]
+            values = parse_root(
+                model, expected, body, series, evidence, source_order, partial=primary
+            )
+            if primary:
+                flags, _ = (
+                    assess(values, rows, engine)
+                    if engine and rows
+                    else (warnings(values, lengths), [])
+                )
+                # Keep linked groups intact. A missing reference can change
+                # which totals are valid, so never split a potential group.
+                for k, flag in flags.items():
+                    if flag in ("missing_length", "length_mismatch") and not re.search(
+                        r"ראה|ראו|מאוזן|מאונך|עם\s*\d", values[k]
+                    ):
+                        del values[k]
+                missing = {d: [k for k in expected[d] if k not in values] for d in "HV"}
+                if any(missing.values()):
+                    if any(
+                        not re.search(r"\([0-9, ]+\)|מאוזן|מאונך", s)
+                        for s in values.values()
+                    ):
+                        raise ValueError("unverified reference")
+
+                    content = images.repair(
+                        group[index], expected, values, series, engine
+                    )
+                    attempts.append([model, "repair"])
+                    extra = transport(model, gemini_request(model, content))
+                    added = parse_response(model, missing, extra, series)
+                    if added.keys() & values.keys():
+                        raise ValueError("overwrite")
+                    values = {**values, **added}
             if engine and rows:
                 flags, _ = assess(values, rows, engine)
                 if flags:
@@ -418,9 +490,12 @@ def chain(
             OSError,
             AttributeError,
             subprocess.SubprocessError,
+            Image.DecompressionBombError,
         ):
             attempts.append([model, "rejected"])
             continue
+        if selection is not None:
+            selection.update(index=index, model=model)
         return values, attempts + [[model, "accepted"]]
     return {}, attempts
 
@@ -482,31 +557,84 @@ def process(folder, tessdata, replay, official, engine=None):
         raise ValueError("invalid segmentation")
     attempts = []
     text = {}
+    selection = {}
     if replay and r["issue"] not in official:
+        directory = replay / folder.name
+        calls = set()
 
         def read(model, _request):
-            path = replay / folder.name / (model + ".json")
+            path = directory / (model + (".repair" if model in calls else "") + ".json")
+            calls.add(model)
             if not path.exists():
                 raise KeyError("no replay")
             return json.loads(path.read_text())
 
         series = r["issue"].split(":")[0]
-        evidence = replay / folder.name / "page-lines.txt"
-        lines = (
-            evidence.read_text().splitlines()
-            if series == MAARIV and evidence.exists()
-            else []
-        )
-        text, attempts = chain(
-            expected,
-            (folder / "page.png").read_bytes(),
-            read,
-            slots(r["grid"]["rows"]),
-            series,
-            lines,
-            engine=engine,
-            rows=r["grid"]["rows"],
-        )
+
+        def lines(index):
+            path = directory / (
+                "page-lines.txt" if not index else f"page-lines-{index + 1}.txt"
+            )
+            return (
+                path.read_text().splitlines()
+                if series == MAARIV and path.exists()
+                else []
+            )
+
+        try:
+            if r.get("manual") and (directory / "sources.json").exists():
+                raise ValueError("preserve manual reference")
+            group = images.bundle(directory, folder, r)
+        except (OSError, ValueError, KeyError, TypeError, Image.DecompressionBombError):
+            group = []
+            attempts = [["sources", "rejected"]]
+        if group:
+            text, attempts = chain(
+                expected,
+                group,
+                read,
+                slots(r["grid"]["rows"]),
+                series,
+                lines,
+                engine=engine,
+                selection=selection,
+                rows=r["grid"]["rows"],
+            )
+            if selection:
+                selection["sha256"] = hashlib.sha256(
+                    group[selection["index"]]
+                ).hexdigest()
+                if selection["index"]:
+                    from analyze import analyze
+
+                    try:
+                        if not engine:
+                            raise ValueError("reference engine required")
+                        with tempfile.TemporaryDirectory() as tmp:
+                            located = analyze(
+                                r["issue"],
+                                r["route"],
+                                "png",
+                                group[selection["index"]],
+                                Path(tmp),
+                                engine,
+                                tessdata,
+                                {},
+                                reference_rows=r["grid"]["rows"],
+                            )
+                            selection["segments"] = located["segments"]
+                            selection["missing"] = located["missing"]
+                            selection["bounds"] = located["grid"]["bounds"]
+                    except (
+                        ValueError,
+                        KeyError,
+                        OSError,
+                        IndexError,
+                        subprocess.SubprocessError,
+                    ):
+                        attempts.append(["selected_geometry", "rejected"])
+                        selection.clear()
+                        text = {}
     source = "replay" if text else "tesseract"
     if r["issue"] in official:
         source = "publisher"
@@ -521,6 +649,7 @@ def process(folder, tessdata, replay, official, engine=None):
         if any(item["applied"] for item in evidence.values()):
             flags, links = assess(text, r["grid"]["rows"], engine)
     return {
+        **({"selection": selection} if selection else {}),
         **({"length_review": evidence} if evidence else {}),
         "review": True,
         "links": links,

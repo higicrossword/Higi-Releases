@@ -52,6 +52,49 @@ object FullPrompt {
 """
     )
 
+    # Extract only text templates from the pinned app archive. Keep the same
+    # target limit, enumeration order and crop rounding as the Android engine.
+    multi = src.split("private suspend fun requestBestFullPage(", 1)[1]
+    multi = (
+        multi[multi.index("        val hExpected") :].split('""".trimIndent()', 1)[0]
+        + '""".trimIndent()'
+    )
+    repair = src.split("private suspend fun repairMissingGeminiClues(", 1)[1]
+    repair = (
+        repair[repair.index("        val wanted=") :].split('""".trimIndent()', 1)[0]
+        + '""".trimIndent()'
+    )
+    (d / "ExtraPrompt.kt").write_text(
+        """
+package com.example.hebrewcrossword
+object ExtraPrompt {
+    @JvmStatic fun main(args:Array<String>) {
+        fun numbers()=readln().split(",").filter { it.isNotBlank() }.map { it.toInt() }.toSet()
+        val requestedHorizontal=numbers()
+        val requestedVertical=numbers()
+        val series=SeriesPrompt.resolve(args[0],null)
+        if(args[1]=="multi"){
+            val images=1..args[2].toInt()
+"""
+        + multi.replace("images.size", "images.count()")
+        + """
+            println(series.render(prompt))
+            return
+        }
+        val missing=GeminiClueRepairPolicy.targets(requestedHorizontal,requestedVertical,numbers(),numbers())
+        if(missing.isEmpty())return
+        val regions=GeminiClueRepairFocusTiles.plan(args[2].toInt(),args[3].toInt())
+        println(regions.size)
+        for(r in regions) println("${r.label} ${r.left} ${r.top} ${r.right} ${r.bottom}")
+"""
+        + repair
+        + """
+        println(series.render(prompt))
+    }
+}
+"""
+    )
+
 
 def build(archive, workflow, compiler, output, series_patch=None):
     if (
@@ -64,6 +107,8 @@ def build(archive, workflow, compiler, output, series_patch=None):
         if series_patch:
             prompt_helper(d, z, series_patch)
         for name in [
+            "GeminiClueRepairFocusTiles",
+            "GeminiClueRepairPolicy",
             "GridAnalysis",
             "MakorRishonGridTemplate",
             "CropGeometry",

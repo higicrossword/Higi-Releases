@@ -78,7 +78,17 @@ class Decode(unittest.TestCase):
         text, history = d.chain(
             EXPECTED, b"x", lambda m, r: mock(m), LENGTHS | {"V1": 4}
         )
-        self.assertEqual((text, len(history)), ({}, 4))
+        self.assertEqual(text, {})
+        self.assertEqual(
+            history,
+            [
+                [d.MODELS[0], "rejected"],
+                [d.MODELS[1], "repair"],
+                [d.MODELS[1], "rejected"],
+                [d.MODELS[2], "rejected"],
+                [d.MODELS[3], "rejected"],
+            ],
+        )
 
     def test_slots(self):
         rows = ["..#...", "..####", "##...."]

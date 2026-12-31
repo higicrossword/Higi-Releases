@@ -447,10 +447,26 @@ def plan(engine, page, issue, g, boxes, manual, src):
     return exclusive(clean, manual)
 
 
-def analyze(issue, route, kind, data, dest, engine, tessdata, manual, title=""):
+def analyze(
+    issue,
+    route,
+    kind,
+    data,
+    dest,
+    engine,
+    tessdata,
+    manual,
+    title="",
+    reference_rows=None,
+):
     src = load_page(kind, data)
     page = dest / "page.png"
     g = detect(engine, page, src, issue.split(":")[0], title)
+    if reference_rows is not None:
+        if manual or route == "pressreader":
+            raise ValueError("locked source")
+        # Only borrow the selected page's bounding box, never its numbering.
+        g = dict(g, rows=reference_rows)
     src.convert("RGB").save(page)
     expected = keys(g["rows"])
     boxes = {}

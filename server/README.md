@@ -127,11 +127,45 @@ Use a fresh QA directory after changing Tesseract or its English data.
 The series patch argument above is required for full-page Gemini replay
 with a JVM helper. It extracts the pinned SeriesPrompt source without
 executing the patch. Rebuild older jars before replay. Without an engine
-the request is only a fixture stub. The full-page helper covers the initial
-prompt. Image encoding, partial repair and multi-image prompts may differ.
+the request is only a fixture stub. The JVM helper extracts the initial,
+multi-image and focused reread templates and compiles the original Kotlin
+target selector and detail tile planner. Pixel dimensions are preserved.
+Worker JPEG quality is 92. Encoded bytes may differ from Android.
 When supplied, printed counts must match both grid directions. Multi-part
 RTL arrays require independent printed order confirmation. Legacy inline
-fixtures remain readable. Conflicts reject the attempt and advance the chain.
+fixtures remain readable. An inconsistent count rejects the whole response.
+
+Only the primary Gemini attempt can request one focused reread of one or
+two rejected or absent keys. Use gemini-3.8-flash.repair.json alongside the
+initial fixture. The reread uses the selected full image and up to three
+overlapping panels. It contains no previous text or grid answers. A duplicate,
+foreign key, incomplete recovery or invalid final grid/link check discards
+the attempt. The next model gets the original candidates and every key.
+Local Gallery placeholders and forced admin edits stay on the phone.
+
+For multiple preselected scans, add sources.json in the replay case directory.
+Supply issue and hash from result.json and a pages array of one to five distinct
+SHA-256 hex digests in order. Page one is the review folder's page.png. Store
+page-2.png through page-5.png beside the manifest as needed. Only use verified
+alternate scans of the same issue. Hashes bind files to the manifest but
+cannot prove semantic equivalence. The review grid is already authoritative.
+Workers receive up to three candidates, Gemini up to five. Optional line
+evidence for the second scan is page-lines-2.txt, etc. Provider selection
+is one-based and clamped. Draft selection.index is zero-based. Alternate
+bounds and segments belong only to selection.sha256. The reference page
+and its manual coordinates are never replaced. A locked multi-image case,
+broken manifest or unreadable selected grid returns to local review.
+Replay drafts with selection metadata cannot enter canonical handoff.
+
+To exercise every eligible latest snapshot in an isolated temporary folder,
+run the following with a rebuilt helper. This creates grayscale alternatives,
+simulates two omitted clues and supplies synthetic answers to protocol checks.
+It measures routing and segment coverage only. It cannot measure provider
+accuracy, actual scan choice, network timeouts or end-to-end Android behavior.
+
+```sh
+OMP_THREAD_LIMIT=1 python audit_replay.py --private "$private" --engine engine.jar --tessdata "$TESSDATA_DIR"
+```
 
 For offline simulation, supply `--replay /private/responses` with a subdirectory
 named after each review input directory and UTF-8 files named MODEL.json.
