@@ -11,7 +11,7 @@ import analyze
 import decode
 import private_job as job
 import sources
-from qa_meter import Client, Ledger, Stop, wire
+from qa_meter import Client, IsolatedClient, Ledger, Stop, wire
 
 
 def select(records):
@@ -109,7 +109,7 @@ def run(args):
                     return 0
                 if os.getenv("HIGI_QA_APPROVAL") != "ALLOW_ONE_USD2_CAMPAIGN":
                     raise Stop("no paid authorization")
-                client = Client(ledger, os.environ)
+                client = (IsolatedClient if os.getenv("HIGI_QA_WORKER_URL") else Client)(ledger, os.environ)
                 if ledger.report()["calls"]:
                     raise Stop("campaign already started")
                 if any(root.glob("*.json")):

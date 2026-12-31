@@ -2,12 +2,38 @@
 import argparse
 import json
 import os
-from qa_meter import Client, Stop, FLASH, LITE, GOOGLE, OUTPUT
+from qa_meter import Client, IsolatedClient, Stop, FLASH, LITE, GOOGLE, OUTPUT
 
 REQUIRED = ("HIGI_WORKER_URL", "HIGI_APP_CHECK", "HIGI_ID_TOKEN", "HIGI_GEMINI_KEY")
 
 
+def check_isolated(env, http=None):
+    required = ("HIGI_QA_WORKER_URL", "HIGI_QA_SERVER_TOKEN")
+    missing = [k for k in required if not env.get(k, "").strip()]
+    if missing:
+        return {"ready":False,"missing":missing,"checks":{}}
+    try:
+        client = IsolatedClient(None, env, **({"http":http} if http is not None else {}))
+        ready = client.health(require_paid=False)
+        paid = ready.get("paidEnabled") is True
+        providers = {k:ready.get("providers",{}).get(k) is True for k in ("claude","openai","gemini")}
+        checks = {"authenticated":True,"paidEnabled":paid,"providers":providers}
+        if providers["gemini"]:
+            for model in FLASH,LITE:
+                status, reply = client.http(client.url+"/models/"+model, client.auth())
+                checks[model] = (status==200 and reply.get("name")=="models/"+model and
+                                 "generateContent" in reply.get("supportedGenerationMethods",[]) and
+                                 reply.get("outputTokenLimit",0)>=OUTPUT[model])
+        # The free setup is successful with paid inference disabled. Distinguish
+        # setup readiness from real inference, which also requires provider keys.
+        return {"ready":not paid,"missing":[],"checks":checks}
+    except Exception:
+        return {"ready":False,"missing":[],"checks":{"authenticated":False}}
+
+
 def check(env, http=None):
+    if "HIGI_QA_WORKER_URL" in env:
+        return check_isolated(env,http)
     missing = [k for k in REQUIRED if not env.get(k, "").strip()]
     if missing:
         return {"ready": False, "missing": missing, "checks": {}}

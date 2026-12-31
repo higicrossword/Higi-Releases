@@ -154,8 +154,7 @@ class Client:
         }.items()):
             raise Stop("unexpected Worker")
 
-    def call(self, issue, model, body):
-        data = wire(model, body)
+    def destination(self, model):
         headers = {"Content-Type":"application/json"}
         if model in (CLAUDE, SOL):
             url = self.url + ("/decode/claude" if model == CLAUDE else "/decode")
@@ -165,6 +164,11 @@ class Client:
         else:
             url = GOOGLE + model + ":generateContent"
             headers["x-goog-api-key"] = self.key
+        return url, headers
+
+    def call(self, issue, model, body):
+        data = wire(model, body)
+        url, headers = self.destination(model)
         ticket = self.ledger.reserve(issue, model)
         try:
             status, reply = self.http(url, headers, data)
@@ -183,3 +187,37 @@ class Client:
         if status != 200 or (model in (CLAUDE,SOL) and reply.get("ok") is not True):
             raise ValueError("metered rejection")
         return reply
+
+
+class IsolatedClient(Client):
+    """Only the separate QA Worker gets the server credential; no Firebase tokens."""
+    def __init__(self, ledger, env, http=send):
+        self.ledger, self.http = ledger, http
+        self.url = env["HIGI_QA_WORKER_URL"].rstrip("/")
+        if not re.fullmatch(r"https://higi-server-qa\.[a-z0-9-]+\.workers\.dev", self.url):
+            raise Stop("invalid QA Worker origin")
+        self.token = env["HIGI_QA_SERVER_TOKEN"]
+        if not re.fullmatch(r"[A-Za-z0-9_-]{43}", self.token):
+            raise Stop("invalid server credential")
+
+    def health(self, require_paid=True):
+        status, info = self.http(self.url + "/health", {})
+        if (status != 200 or info.get("ok") is not True or
+                info.get("service") != "higi-server-qa" or
+                info.get("version") != "higi-server-qa-v1" or
+                info.get("authConfigured") is not True):
+            raise Stop("unexpected QA Worker")
+        status, ready = self.http(self.url + "/ready", self.auth())
+        if status != 200 or ready.get("ok") is not True or ready.get("version") != info["version"]:
+            raise Stop("QA authentication failed")
+        if require_paid and (ready.get("paidEnabled") is not True or
+                             ready.get("providers") != {"claude":True,"openai":True,"gemini":True}):
+            raise Stop("QA inference not enabled or provider not configured")
+        return ready
+
+    def auth(self):
+        return {"Authorization":"Bearer " + self.token}
+
+    def destination(self, model):
+        path = "/decode/claude" if model == CLAUDE else "/decode" if model == SOL else "/decode/gemini/" + model
+        return self.url + path, {"Content-Type":"application/json", **self.auth()}
