@@ -1,4 +1,4 @@
-name: Higi 0.15.255 - Preserve overlapping clue crops (private QA)
+name: Higi 0.15.256 - Confirmed leading clue rows (private QA)
 on:
   push:
     branches: ['qa/v240-claude-admin']
@@ -1749,7 +1749,7 @@ jobs:
           p=Path('app/build.gradle.kts')
           t=p.read_text()
           assert t.count('versionName = "0.15.240"')==1 and 'versionCode = 390' in t
-          p.write_text(t.replace('versionName = "0.15.240"','versionName = "0.15.255"').replace("versionCode = 390","versionCode = 405"))
+          p.write_text(t.replace('versionName = "0.15.240"','versionName = "0.15.256"').replace("versionCode = 390","versionCode = 406"))
           PY
       - name: Compile regular build and run Claude, series and time budget tests
         shell: bash
@@ -1758,6 +1758,7 @@ jobs:
           cd "$HIGI_ROOT"
           python "$GITHUB_WORKSPACE/cloud-patches/retire-sources.py" "$HIGI_ROOT"
           python "$GITHUB_WORKSPACE/cloud-patches/qa255-regression.py" "$HIGI_ROOT"
+          python "$GITHUB_WORKSPACE/cloud-patches/qa256-leading.py" "$HIGI_ROOT"
           python - <<'PY'
           from pathlib import Path
           p=Path('app/src/test/java/com/example/hebrewcrossword/RegressionSuite.kt')
@@ -1798,7 +1799,7 @@ jobs:
           suites=[ET.parse(f).getroot() for f in Path('app/build/test-results/testDebugUnitTest').glob('TEST-*.xml')]
           assert suites and not any(int(s.get(k,'0')) for s in suites for k in ('failures','errors'))
           print('ALL_JVM_TESTS',sum(int(s.get('tests','0')) for s in suites),'SKIPPED',sum(int(s.get('skipped','0')) for s in suites))
-          for name in ['ActiveSourcesTest','Unique253Test','Overlap252Test','Crop251Test','Segments250Test','SeriesBatchTest','Shift247Test','Tartey245Test','Clean244Test','LinkedReview243Test','ClaudeQaTest','SeriesPromptTest','AdminAiTimeBudgetV218JUnitTest']:
+          for name in ['Leading256Test','ActiveSourcesTest','Unique253Test','Overlap252Test','Crop251Test','Segments250Test','SeriesBatchTest','Shift247Test','Tartey245Test','Clean244Test','LinkedReview243Test','ClaudeQaTest','SeriesPromptTest','AdminAiTimeBudgetV218JUnitTest']:
               suite,=[s for s in suites if s.get('name','').endswith('.'+name)]
               assert int(suite.get('tests')) >= (11 if name=='ClaudeQaTest' else 1) and not any(int(suite.get(k,'0')) for k in ('skipped','failures','errors'))
               print(name,suite.get('tests'),'passed')
@@ -1833,12 +1834,12 @@ jobs:
           # the distribution APK with the independently verified original key.
           "$signer" verify --print-certs "$apk" > "$RUNNER_TEMP/gradle-signature.txt"
           grep -Ei 'certificate SHA-(1|256) digest:' "$RUNNER_TEMP/gradle-signature.txt" || true
-          signed="$RUNNER_TEMP/Higi-0.15.255.apk"
+          signed="$RUNNER_TEMP/Higi-0.15.256.apk"
           "$signer" sign --ks "$RUNNER_TEMP/higi-original-signing.keystore" \
             --ks-key-alias androiddebugkey --ks-pass pass:android --key-pass pass:android \
             --out "$signed" "$apk"
           "$aapt" dump badging "$signed" > "$RUNNER_TEMP/normal-badging.txt"
-          grep -F "package: name='com.example.hebrewcrossword' versionCode='405' versionName='0.15.255'" "$RUNNER_TEMP/normal-badging.txt"
+          grep -F "package: name='com.example.hebrewcrossword' versionCode='406' versionName='0.15.256'" "$RUNNER_TEMP/normal-badging.txt"
           "$aapt" dump permissions "$signed" > "$RUNNER_TEMP/normal-permissions.txt"
           grep -F 'android.permission.INTERNET' "$RUNNER_TEMP/normal-permissions.txt"
           "$signer" verify --verbose --print-certs "$signed" > "$RUNNER_TEMP/normal-signature.txt" 2>&1
@@ -1861,31 +1862,32 @@ jobs:
           mkdir sealed
           cat > recipient.crt <<'PEM'
           -----BEGIN CERTIFICATE-----
-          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
+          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
+          bA==
           -----END CERTIFICATE-----
           PEM
-          apk=Higi-0.15.255.apk
+          apk=Higi-0.15.256.apk
           sha256sum "$apk" | tee sealed/SHA256SUMS.txt
           openssl cms -encrypt -binary -aes256 -in "$apk" -outform DER -out sealed/higi.p7m recipient.crt
           test -s sealed/higi.p7m
@@ -1893,7 +1895,7 @@ jobs:
       - name: Keep encrypted candidate output only
         uses: actions/upload-artifact@v4
         with:
-          name: Higi-255-sealed
+          name: Higi-256-sealed
           path: ${{ runner.temp }}/sealed/
           compression-level: 0
           if-no-files-found: error
