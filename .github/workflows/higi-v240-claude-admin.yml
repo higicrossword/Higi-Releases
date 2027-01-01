@@ -1,4 +1,4 @@
-name: Higi 0.15.257 - Offline word span repair (private QA)
+name: Higi 0.15.257 - Conservative offline word span repair (private QA)
 on:
   push:
     branches: ['qa/v240-claude-admin']
