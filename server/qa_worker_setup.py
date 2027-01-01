@@ -5,6 +5,7 @@ import os
 import secrets
 from pathlib import Path
 from build_qa_worker import build
+from qa_signed_probe import binding
 
 def setup(original, private):
     os.umask(0o077)
@@ -25,7 +26,7 @@ def setup(original, private):
     (private / "wrangler.toml").write_text(
         'name = "higi-server-qa"\nmain = "worker.mjs"\ncompatibility_date = "2026-12-31"\n'
         'workers_dev = true\npreview_urls = false\n\n[observability]\nenabled = false\n'
-        '\n[vars]\nQA_ENABLE_AI = "false"\nQA_AUTH_SHA256 = "' + digest + '"\n')
+        '\n[vars]\nQA_ENABLE_AI = "false"\nQA_AUTH_SHA256 = "' + digest + '"\nQA_PROBE_PUBLIC_KEY = "' + binding(token) + '"\n')
     return private
 
 if __name__ == "__main__":

@@ -45,3 +45,22 @@ The Cloudflare Free CPU allowance may constrain requests with large images;
 verify actual runtime behavior in the separately approved campaign. Do not
 upgrade automatically. No data is written to the existing app, production
 Worker or Firebase.
+
+## Read-only signed preflight
+
+`qa_signed_probe.py` requires the Python `cryptography` package. The permanent
+43-character token derives an Ed25519 signing key using a domain-separated
+SHA-256 seed. `qa_worker_setup.py` writes only the public key (bound to the
+existing token hash) as `QA_PROBE_PUBLIC_KEY`. Do not publish the generated
+configuration or token. The deployed Worker accepts the signature only for
+allowlisted GET readiness/model-metadata requests, with no query, only while
+paid inference is disabled, and within a 60-second clock window. Replays within
+that window can only repeat read-only metadata requests. It is not a transport
+for images, real inference, or a substitute for end-to-end TLS. Rotating the
+bearer requires regenerating the public binding. Do not send the bearer to an
+intercepting proxy. All paid calls still require direct verified HTTPS and the
+same budget ledger; no network or billing settings are changed by this probe.
+The OpenAI and Anthropic endpoints make fixed GET model metadata requests and
+return only minimal metadata (no keys, no prompts, no inference). Run
+`node test_qa_signed_probe.mjs /private/higi-qa-worker/worker.mjs` for local
+signature and route tests with mocked provider responses.

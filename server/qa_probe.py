@@ -18,6 +18,12 @@ def check_isolated(env, http=None):
         paid = ready.get("paidEnabled") is True
         providers = {k:ready.get("providers",{}).get(k) is True for k in ("claude","openai","gemini")}
         checks = {"authenticated":True,"paidEnabled":paid,"providers":providers}
+        for name,model,path in (("openai", "gpt-6-sol", "/models/openai"),
+                                ("claude", "claude-sonnet-5-6", "/models/anthropic")):
+            if providers[name]:
+                status, reply = client.http(client.url+path, client.auth())
+                checks[model] = (status==200 and reply.get("ok") is True and
+                                 reply.get("requested")==model and bool(reply.get("id")))
         if providers["gemini"]:
             for model in FLASH,LITE:
                 status, reply = client.http(client.url+"/models/"+model, client.auth())
