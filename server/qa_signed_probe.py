@@ -6,7 +6,7 @@ import hashlib, time, re
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
-PATHS = ('/ready','/models/openai','/models/anthropic','/models/gemini-3.8-flash','/models/gemini-3.5-flash-lite')
+PATHS = ('/transport/key','/ready','/models/openai','/models/anthropic','/models/gemini-3.8-flash','/models/gemini-3.5-flash-lite')
 
 def key(token):
     if not re.fullmatch(rb'[A-Za-z0-9_-]{43}',token): raise ValueError('invalid credential')

@@ -152,7 +152,7 @@ class Campaign(unittest.TestCase):
               patch("check_drafts.java",return_value=["lengths_right_to_left"]),
               patch.object(q.decode,"logical_check",return_value=(set(),set(),[])),
               patch.object(q.subprocess,"run",return_value=SimpleNamespace(stdout=b"")),
-              patch.object(q,"Client",side_effect=lambda l,e:Client(l,ENV,reply)) as factory,
+              patch.object(q,"EncryptedClient",side_effect=lambda l,e:Client(l,ENV,reply)) as factory,
               patch.object(Client,"health"),patch.dict(os.environ,{"HIGI_QA_APPROVAL":"ALLOW_ONE_USD2_CAMPAIGN"}),
               redirect_stdout(io.StringIO())):
             self.assertEqual(q.run(args),0)

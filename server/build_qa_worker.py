@@ -25,7 +25,8 @@ def build(original, output):
     src = src.replace('method: "POST",\n      headers:', 'method: "POST",\n      redirect: "manual",\n      headers:')
     assert "verifyAppCheckToken(" not in src and "identitytoolkit.googleapis.com" not in src
     template = Path(__file__).with_name("qa_worker_gate.mjs").read_text()
-    output.write_text(src + "\n" + template)
+    transport = Path(__file__).with_name("qa_transport_gate.mjs").read_text()
+    output.write_text(src + "\n" + transport + "\n" + template)
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)

@@ -166,12 +166,15 @@ class Client:
             headers["x-goog-api-key"] = self.key
         return url, headers
 
+    def exchange(self, model, data):
+        url, headers = self.destination(model)
+        return self.http(url, headers, data)
+
     def call(self, issue, model, body):
         data = wire(model, body)
-        url, headers = self.destination(model)
         ticket = self.ledger.reserve(issue, model)
         try:
-            status, reply = self.http(url, headers, data)
+            status, reply = self.exchange(model, data)
             day = datetime.now(timezone.utc).date().isoformat()
             i, o, cost = measure(model, reply, day)
             updated = self.ledger.db.execute("""update calls set day=?,input=?,output=?,cost=?,status=?
@@ -221,3 +224,30 @@ class IsolatedClient(Client):
     def destination(self, model):
         path = "/decode/claude" if model == CLAUDE else "/decode" if model == SOL else "/decode/gemini/" + model
         return self.url + path, {"Content-Type":"application/json", **self.auth()}
+
+
+class EncryptedClient(IsolatedClient):
+    def __init__(self, ledger, env, http=None):
+        super().__init__(ledger, env)
+        from qa_transport import exchange, post
+        self.pin = env["HIGI_QA_SERVER_PUBLIC_KEY"]
+        if not re.fullmatch(r"04[a-f0-9]{128}", self.pin):
+            raise Stop("missing independently verified public key")
+        self.secure = lambda data, mode: exchange(self.url, self.token.encode(), self.pin, data, mode, http or post)
+
+    def health(self, require_paid=True):
+        import hashlib
+        value = b"higi QA health"
+        info = self.secure(value, "probe")
+        if (info.get("ok") is not True or info.get("sha256") != hashlib.sha256(value).hexdigest()
+                or info.get("bytes") != len(value) or info.get("budget", {}).get("cap") != CAP
+                or info["budget"].get("pending") != 0 or info["budget"].get("measured") != 0):
+            raise Stop("QA transport or campaign budget unavailable")
+        if require_paid and (info.get("paidEnabled") is not True or info.get("providers") != {"claude":True,"openai":True,"gemini":True}):
+            raise Stop("QA inference not enabled or provider not configured")
+        return info
+
+    def exchange(self, model, data):
+        payload = json.dumps({"model":model,"body":json.loads(data)},ensure_ascii=False).encode()
+        reply = self.secure(payload,"decode")
+        return reply["status"], reply["reply"]

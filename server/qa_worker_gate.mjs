@@ -22,7 +22,7 @@ async function authorized(request, env) {
 // Only read-only, explicitly allowlisted preflight GETs accept a short-lived signature.
 // No paid request can use this authentication mechanism, even if replayed.
 const readOnlyPaths = new Set(["/ready", "/models/gemini-3.8-flash", "/models/gemini-3.5-flash-lite",
-  "/models/openai", "/models/anthropic"]);
+  "/models/openai", "/models/anthropic", "/transport/key"]);
 function probeConfigured(env) {
   const value = env.QA_PROBE_PUBLIC_KEY || "";
   return configured(env) && /^[a-f0-9]{64}:[a-f0-9]{64}$/.test(value) &&
@@ -49,7 +49,7 @@ function image(value) {
   return typeof value==="string" && value.length<7_000_000 &&
     /^data:image\/(?:jpeg|jpg|png|webp);base64,[A-Za-z0-9+/]+={0,2}$/i.test(value);
 }
-async function bodyText(request) {
+async function bodyText(request,limit=maxBody) {
   // Stream with a hard byte count, independent of a client Content-Length.
   const reader=request.body?.getReader();
   if(!reader) throw new Error("missing");
@@ -59,7 +59,7 @@ async function bodyText(request) {
     const {value,done}=await reader.read();
     if(done)break;
     n+=value.byteLength;
-    if(n>maxBody){await reader.cancel();throw new Error("size");}
+    if(n>limit){await reader.cancel();throw new Error("size");}
     chunks.push(value);
   }
   const all=new Uint8Array(n);
@@ -88,38 +88,9 @@ function geminiBody(body,model){
     body.generationConfig.responseMimeType==="application/json"&&
     Object.keys(body.generationConfig).every(k=>["responseMimeType","maxOutputTokens"].includes(k));
 }
-export default {
- async fetch(request,env){
-  try{
-   const url=new URL(request.url),path=url.pathname;
-   if(request.method==="GET"&&path==="/health")return answer({ok:true,service:"higi-server-qa",version:gateVersion,paidEnabled:env.QA_ENABLE_AI==="true",authConfigured:configured(env),probeConfigured:probeConfigured(env)});
-   const modelPath=/^\/models\/(gemini-3\.8-flash|gemini-3\.5-flash-lite)$/.exec(path);
-   const providerPath=path==="/models/openai"||path==="/models/anthropic";
-   const geminiPath=/^\/decode\/gemini\/(gemini-3\.8-flash|gemini-3\.5-flash-lite)$/.exec(path);
-   if(!(request.method==="GET"&&(path==="/ready"||modelPath||providerPath))&&
-      !(request.method==="POST"&&(path==="/decode"||path==="/decode/claude"||geminiPath)))return err("Not found",404);
-   if(!await authorized(request,env)&&!await signedProbe(request,env,url))return err("Unauthorized",401);
-   if(request.method==="GET"&&path==="/ready")return answer({ok:true,service:"higi-server-qa",version:gateVersion,
-     paidEnabled:env.QA_ENABLE_AI==="true",providers:{claude:!!env.ANTHROPIC_API_KEY,openai:!!env.OPENAI_API_KEY,gemini:!!env.GEMINI_API_KEY}});
-   if(request.method==="GET"&&providerPath){
-     // These fixed GETs retrieve model metadata only, never inference or account data.
-     const openai=path==="/models/openai", name=openai?OPENAI_MODEL:QA_MODEL;
-     const key=openai?env.OPENAI_API_KEY:env.ANTHROPIC_API_KEY;
-     if(!key)return err("Provider not configured",503);
-     const reply=await fetch((openai?"https://api.openai.com/v1/models/":"https://api.anthropic.com/v1/models/")+encodeURIComponent(name),{
-       method:"GET",redirect:"manual",headers:openai?{Authorization:"Bearer "+key}:{"x-api-key":key,"anthropic-version":"2023-06-01"}});
-     if(!reply.ok)return answer({ok:false,error:"Metadata unavailable",providerStatus:reply.status},502);
-     const v=await reply.json();
-     if(typeof v.id!=="string")return err("Invalid metadata",502);
-     return answer({ok:true,requested:name,id:v.id,shutdownDate:openai?(v.shutdown_date??null):null});
-   }
-   if(request.method==="GET"&&modelPath){
-     if(!env.GEMINI_API_KEY)return err("Provider not configured",503);
-     const reply=await fetch("https://generativelanguage.googleapis.com/v1beta/models/"+modelPath[1],{redirect:"manual",headers:{"x-goog-api-key":env.GEMINI_API_KEY}});
-     if(!reply.ok)return err("Metadata unavailable",502);
-     const v=await reply.json();
-     return answer({name:v.name,outputTokenLimit:v.outputTokenLimit,supportedGenerationMethods:v.supportedGenerationMethods});
-   }
+async function decodeRequest(request,env,url){
+ const path=url.pathname;
+ const geminiPath=/^\/decode\/gemini\/(gemini-3\.8-flash|gemini-3\.5-flash-lite)$/.exec(path);
    if(env.QA_ENABLE_AI!=="true")return err("Paid inference disabled",503);
    if(Number(request.headers.get("content-length")||0)>maxBody)return err("Body too large",413);
    let raw,body;
@@ -143,6 +114,43 @@ export default {
    const reply=await upstream.fetch(inner,env);
    const data=await reply.json();
    return answer(data,reply.status);
+}
+export default {
+ async fetch(request,env){
+  try{
+   const url=new URL(request.url),path=url.pathname;
+   if(request.method==="POST"&&path==="/transport")return await qaSecure(request,env,url,decodeRequest);
+   if(request.method==="GET"&&path==="/health")return answer({ok:true,service:"higi-server-qa",version:gateVersion,paidEnabled:env.QA_ENABLE_AI==="true",authConfigured:configured(env),probeConfigured:probeConfigured(env)});
+   const modelPath=/^\/models\/(gemini-3\.8-flash|gemini-3\.5-flash-lite)$/.exec(path);
+   const providerPath=path==="/models/openai"||path==="/models/anthropic";
+   const geminiPath=/^\/decode\/gemini\/(gemini-3\.8-flash|gemini-3\.5-flash-lite)$/.exec(path);
+   if(!(request.method==="GET"&&(path==="/ready"||path==="/transport/key"||modelPath||providerPath))&&
+      !(request.method==="POST"&&(path==="/decode"||path==="/decode/claude"||geminiPath)))return err("Not found",404);
+   if(!await authorized(request,env)&&!await signedProbe(request,env,url))return err("Unauthorized",401);
+   if(request.method==="GET"&&path==="/transport/key"){if(env.QA_ENABLE_AI==="true")return err("Paid mode",503);return await qaTransportKey(env);}
+   if(request.method==="GET"&&path==="/ready")return answer({ok:true,service:"higi-server-qa",version:gateVersion,
+     paidEnabled:env.QA_ENABLE_AI==="true",providers:{claude:!!env.ANTHROPIC_API_KEY,openai:!!env.OPENAI_API_KEY,gemini:!!env.GEMINI_API_KEY}});
+   if(request.method==="GET"&&providerPath){
+     // These fixed GETs retrieve model metadata only, never inference or account data.
+     const openai=path==="/models/openai", name=openai?OPENAI_MODEL:QA_MODEL;
+     const key=openai?env.OPENAI_API_KEY:env.ANTHROPIC_API_KEY;
+     if(!key)return err("Provider not configured",503);
+     const reply=await fetch((openai?"https://api.openai.com/v1/models/":"https://api.anthropic.com/v1/models/")+encodeURIComponent(name),{
+       method:"GET",redirect:"manual",headers:openai?{Authorization:"Bearer "+key}:{"x-api-key":key,"anthropic-version":"2023-06-01"}});
+     if(!reply.ok)return answer({ok:false,error:"Metadata unavailable",providerStatus:reply.status},502);
+     const v=await reply.json();
+     if(typeof v.id!=="string")return err("Invalid metadata",502);
+     return answer({ok:true,requested:name,id:v.id,shutdownDate:openai?(v.shutdown_date??null):null});
+   }
+   if(request.method==="GET"&&modelPath){
+     if(!env.GEMINI_API_KEY)return err("Provider not configured",503);
+     const reply=await fetch("https://generativelanguage.googleapis.com/v1beta/models/"+modelPath[1],{redirect:"manual",headers:{"x-goog-api-key":env.GEMINI_API_KEY}});
+     if(!reply.ok)return err("Metadata unavailable",502);
+     const v=await reply.json();
+     return answer({name:v.name,outputTokenLimit:v.outputTokenLimit,supportedGenerationMethods:v.supportedGenerationMethods});
+   }
+   if(env.QA_ENABLE_AI!=="true")return err("Paid inference disabled",503);
+   return err("Encrypted QA transport required",403);
   }catch{return err("QA Worker error",500);}
  }
 };

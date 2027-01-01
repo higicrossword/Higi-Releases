@@ -34,17 +34,11 @@ Never enter provider keys into source control. Future authorized configuration
 uses secret bindings ANTHROPIC_API_KEY, OPENAI_API_KEY and GEMINI_API_KEY for
 the QA Worker only. A key presence flag does not verify the provider account.
 
-The campaign client selects the isolated route when HIGI_QA_WORKER_URL is set.
-It requires HIGI_QA_SERVER_TOKEN, with no Firebase credentials needed; all
-provider requests use only the authenticated QA Worker. Keep the credentials
-in a trusted environment. The client enforces the same persistent USD 2
-campaign ledger and stops on unconfirmed usage. The Worker itself has no
-shared spending ledger, so do not enable it or use it outside the controlled
-campaign client. Set QA_ENABLE_AI to true only after separate paid approval.
-The Cloudflare Free CPU allowance may constrain requests with large images;
-verify actual runtime behavior in the separately approved campaign. Do not
-upgrade automatically. No data is written to the existing app, production
-Worker or Firebase.
+The campaign requires the isolated encrypted route (no production fallback).
+It requires HIGI_QA_WORKER_URL, HIGI_QA_SERVER_TOKEN and the independently
+verified HIGI_QA_SERVER_PUBLIC_KEY; no Firebase credentials are needed.
+Set QA_ENABLE_AI to true only after separate paid approval.
+No data is written to the existing app, production Worker or Firebase.
 
 ## Read-only signed preflight
 
@@ -55,12 +49,47 @@ existing token hash) as `QA_PROBE_PUBLIC_KEY`. Do not publish the generated
 configuration or token. The deployed Worker accepts the signature only for
 allowlisted GET readiness/model-metadata requests, with no query, only while
 paid inference is disabled, and within a 60-second clock window. Replays within
-that window can only repeat read-only metadata requests. It is not a transport
-for images, real inference, or a substitute for end-to-end TLS. Rotating the
+that window can only repeat read-only metadata requests. The GET proof is not itself a transport for images or inference. Rotating the
 bearer requires regenerating the public binding. Do not send the bearer to an
-intercepting proxy. All paid calls still require direct verified HTTPS and the
-same budget ledger; no network or billing settings are changed by this probe.
+intercepting proxy. The separate encrypted POST protocol below uses the same
+proof-of-possession key with a distinct message format.
 The OpenAI and Anthropic endpoints make fixed GET model metadata requests and
 return only minimal metadata (no keys, no prompts, no inference). Run
 `node test_qa_signed_probe.mjs /private/higi-qa-worker/worker.mjs` for local
 signature and route tests with mocked provider responses.
+
+## Encrypted transport and server budget
+
+Bind a dedicated, empty D1 Free database to QA_DB on the isolated QA Worker
+only; never bind a production database. No preview binding. GET /transport/key
+while disabled initializes the ECDH key and tables if absent; independently
+verify the returned public_hex via the authenticated Cloudflare D1 console:
+`SELECT public_hex FROM qa_transport_keys WHERE id=1;`. Never select or export
+the private_jwk. Pin the exact verified public key locally (untrusted transport
+metadata alone cannot establish trust). Disable logs and traces. Use HTTPS
+plus ECDH P-256, HKDF-SHA256, separate AES-256-GCM directional keys and Ed25519
+request signatures. IDs and timestamps bind each request and response. Do not
+send the permanent bearer or plaintext images via the proxy. The probe mode
+returns only the byte count and digest, provider presence and current budget.
+No images, prompts or decoded responses are persisted by the Worker in D1.
+The server-held private key is accessible to authorized Cloudflare account
+administrators; this design does not claim forward secrecy against subsequent
+compromise of that key.
+
+Both the local ledger and D1 count integer nanodollars. The server atomically
+reserves a conservative per-request amount against the 2 USD campaign cap,
+blocks replay and simultaneous/unresolved paid calls, and settles using actual
+reported token usage. Unknown/invalid usage remains pending and blocks further
+paid requests. Direct paid routes are denied even with the bearer. Pricing
+and token ceilings must be revalidated before enabling inference; the cap is
+an application guard, not a guaranteed provider invoice ceiling. Unexpected
+provider pricing or usage, delayed reporting and supplier-side charges are
+not controlled by D1. No auto retries or automatic upgrades.
+
+Run the campaign without flags for offline preparation, or with
+`--transport-preflight` (and the three private environment values) to test
+actual image transfer without invoking provider models. Do not combine with
+`--live`. Run `python -m unittest test_qa_transport` with QA_TEST_WORKER set to
+the generated private Worker for cross-language cryptography and SQLite-backed
+mock D1 tests. The Cloudflare Free CPU cap may constrain large images; test
+representative sizes with the probe before enabling paid mode.

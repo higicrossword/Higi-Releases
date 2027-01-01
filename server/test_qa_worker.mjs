@@ -40,18 +40,10 @@ assert.equal(upstreamCalls,0);
 let enabled={...env,QA_ENABLE_AI:"true"};
 const onePixel="data:image/png;base64,AA==";
 const contract={model:"claude-sonnet-5-6",geometry:false,diagnosticModelOverride:false,reasoningEffort:"low",decodeFormat:"exact-clue-keys-v1",acrossNumbers:[1],downNumbers:[1],images:[onePixel]};
-assert.equal((await request("/decode/claude",{body:{...contract,reasoningEffort:"high"},config:enabled}))[0],400);
-assert.equal((await request("/decode",{body:{...contract,model:"gpt-6.1-sol"},config:enabled}))[0],400);
-assert.equal(upstreamCalls,0);
-for (const [route,model] of [["/decode/claude","claude-sonnet-5-6"],["/decode","gpt-6-sol"]]){
- let result=await request(route,{body:{...contract,model},config:enabled});
- assert.equal(result[0],200,JSON.stringify(result));
- assert.equal(result[1].model,model);
- assert.deepEqual(result[1].usage,usage);
+for(const [route,model] of [["/decode/claude","claude-sonnet-5-6"],["/decode","gpt-6-sol"],["/decode/gemini/gemini-3.8-flash","gemini-3.8-flash"]]){
+ assert.equal((await request(route,{body:{...contract,model},config:enabled}))[0],403);
 }
-let gem={contents:[{parts:[{text:"test"},{inline_data:{mime_type:"image/png",data:"AA=="}}]}],generationConfig:{responseMimeType:"application/json",maxOutputTokens:16000}};
-assert.equal((await request("/decode/gemini/gemini-3.8-flash",{body:gem,config:enabled}))[0],200);
-assert.equal((await request("/decode/gemini/gemini-3.8-flash",{body:{...gem,tools:[{}]},config:enabled}))[0],400);
+assert.equal(upstreamCalls,0);
 assert.equal((await request("/models/gemini-3.8-flash"))[0],200);
-assert.equal(upstreamCalls,4);
-console.log("Isolated Worker contracts passed with mocked providers; disabled by default.");
+assert.equal(upstreamCalls,1);
+console.log("Legacy paid routes blocked; only encrypted path may invoke providers.");

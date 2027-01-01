@@ -1,5 +1,6 @@
 """Private, offline by default. One selected issue per required family."""
 import argparse
+import hashlib
 import json
 import os
 import subprocess
@@ -11,7 +12,7 @@ import analyze
 import decode
 import private_job as job
 import sources
-from qa_meter import Client, IsolatedClient, Ledger, Stop, wire
+from qa_meter import Client, EncryptedClient, Ledger, Stop, wire
 
 
 def select(records):
@@ -104,12 +105,33 @@ def run(args):
                         print(family,"blocked",type(exc).__name__)
                 if set(ready) != sources.REQUIRED:
                     return 1
+                if getattr(args,"transport_preflight",False):
+                    if args.live:
+                        raise Stop("transport preflight cannot invoke AI")
+                    client = EncryptedClient(ledger,os.environ)
+                    health = client.health(require_paid=False)
+                    if health.get("paidEnabled") is not False:
+                        raise Stop("paid mode must remain disabled")
+                    for family,(folder, official) in ready.items():
+                        if official:
+                            data=(folder/"page.png").read_bytes()
+                        else:
+                            r=json.loads((folder/"result.json").read_text())
+                            group=decode.images.bundle(Path(tmp)/"inputs"/family,folder,r)
+                            data=wire(decode.MODELS[0],decode.request(decode.MODELS[0],r["keys"],group,family,args.engine))
+                        info=client.secure(data,"probe")
+                        if (info.get("paidEnabled") is not False or info.get("bytes")!=len(data) or
+                            info.get("sha256")!=hashlib.sha256(data).hexdigest() or
+                            info.get("budget")!={"cap":2_000_000_000,"measured":0,"pending":0}):
+                            raise Stop("transport verification failed")
+                        print(family,"encrypted transport verified",len(data),"bytes",flush=True)
+                    return 0
                 if not args.live:
                     print("Offline preflight only")
                     return 0
                 if os.getenv("HIGI_QA_APPROVAL") != "ALLOW_ONE_USD2_CAMPAIGN":
                     raise Stop("no paid authorization")
-                client = (IsolatedClient if os.getenv("HIGI_QA_WORKER_URL") else Client)(ledger, os.environ)
+                client = EncryptedClient(ledger, os.environ)
                 if ledger.report()["calls"]:
                     raise Stop("campaign already started")
                 if any(root.glob("*.json")):
@@ -142,5 +164,6 @@ if __name__ == "__main__":
     for name in ("private","state","tessdata","engine","locks","scans"):
         parser.add_argument("--"+name,type=Path,required=name=="private")
     parser.add_argument("--live",action="store_true")
+    parser.add_argument("--transport-preflight",action="store_true")
     parser.add_argument("--report",action="store_true")
     raise SystemExit(run(parser.parse_args()))
