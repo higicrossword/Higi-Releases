@@ -1757,7 +1757,39 @@ jobs:
           set -euo pipefail
           cd "$HIGI_ROOT"
           python "$GITHUB_WORKSPACE/cloud-patches/retire-sources.py" "$HIGI_ROOT"
-          gradle --no-daemon --max-workers=2 -PhigiDryBuild=false :app:assembleDebug :app:testDebugUnitTest
+          python - <<'PY'
+          from pathlib import Path
+          p=Path('app/src/test/java/com/example/hebrewcrossword/RegressionSuite.kt')
+          s=p.read_text()
+          old='private fun case(name:String, body:()->Unit) { body(); cases++; println("PASS $name") }'
+          assert s.count(old)==1
+          s=s.replace(old,'''private val failures=mutableListOf<String>()
+              private fun case(name:String, body:()->Unit) {
+                  try { body(); cases++; println("PASS $name") }
+                  catch(e:Exception) { failures.add("$name: "+e.javaClass.simpleName+": "+e.message); println("FAIL $name: "+e.message) }
+                  catch(e:AssertionError) { failures.add("$name: "+e.message); println("FAIL $name: "+e.message) }
+              }''')
+          old='println("ALL $cases REGRESSION CASES PASSED")'
+          assert s.count(old)==1
+          s=s.replace(old,'check(failures.isEmpty()){failures.joinToString("\\n")}; '+old)
+          s=s.replace('        cases=0\n','        cases=0; failures.clear()\n',1)
+          p.write_text(s)
+          PY
+          if ! gradle --no-daemon --max-workers=2 -PhigiDryBuild=false :app:assembleDebug :app:testDebugUnitTest; then
+            python - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          for f in Path('app/build/test-results/testDebugUnitTest').glob('TEST-*.xml'):
+              root=ET.parse(f).getroot()
+              for test in root.findall('testcase'):
+                  for failure in list(test.findall('failure'))+list(test.findall('error')):
+                      print('FAILED TEST',test.get('classname'),test.get('name'),failure.get('message',''))
+              if int(root.get('failures','0')) or int(root.get('errors','0')):
+                  for line in (root.findtext('system-out') or '').splitlines():
+                      if line.startswith('FAIL '): print(line)
+          PY
+            exit 1
+          fi
           grep -Eq 'HIGI_DRY_BUILD[[:space:]]*=[[:space:]]*false' app/build/generated/source/buildConfig/debug/com/example/hebrewcrossword/BuildConfig.java
           python - <<'PY'
           from pathlib import Path
