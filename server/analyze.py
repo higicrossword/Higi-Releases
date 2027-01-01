@@ -118,7 +118,7 @@ def inputs(state):
         db.close()
 
 
-def zones(series, g, w, h):
+def zones(series, g, w, h, *, guest_extended=False):
     l, t, r, b = g["bounds"]
 
     def columns(a, y, z, end, mid):
@@ -157,7 +157,7 @@ def zones(series, g, w, h):
         0,
         b + 4,
         w,
-        round(0.85 * h)
+        round((0.94 if guest_extended else 0.85) * h)
         if series == "GUEST_AVISHAI"
         else round(0.887 * h)
         if series == "OTHER"
@@ -250,9 +250,9 @@ def split_lines(lines):
     return lines[:cut], lines[cut:]
 
 
-def ocr(src, issue, g, tessdata, width=950):
+def ocr(src, issue, g, tessdata, width=950, *, guest_extended=False):
     out = {}
-    for d, rects in zones(issue.split(":")[0], g, *src.size).items():
+    for d, rects in zones(issue.split(":")[0], g, *src.size, guest_extended=guest_extended).items():
         lines = [
             line for rect in rects for line in read_lines(src, rect, tessdata, width)
         ]
@@ -485,6 +485,26 @@ def analyze(
             if len(boxes) == sum(map(len, expected.values())):
                 break
     final = plan(engine, page, issue, g, boxes, manual, src)
+    # Only the guest series can retry the lower clue area. Keep the normal
+    # result when complete; never drop a previously found key or a manual lock.
+    if issue.startswith("GUEST_AVISHAI:") and route != "pressreader":
+        for width in (950, 1250, 1050):
+            if len(final) == sum(map(len, expected.values())):
+                break
+            lines = ocr(src, issue, g, tessdata, width, guest_extended=True)
+            trial = dict(boxes)
+            for d in expected:
+                if all(k in final for k in expected[d]):
+                    continue
+                extended = candidates(expected[d], lines[d])
+                prior = {k for k in boxes if k.startswith(d)}
+                if prior <= extended.keys() and len(extended) > len(prior):
+                    trial = {k: v for k, v in trial.items() if not k.startswith(d)} | extended
+            if trial == boxes:
+                continue
+            proposed = plan(engine, page, issue, g, trial, manual, src)
+            if final.keys() < proposed.keys():
+                boxes, final = trial, proposed
     for k, segs in final.items():
         for j, box in enumerate(segs):
             src.crop(box).save(dest / f"{k}-{j}.png")
