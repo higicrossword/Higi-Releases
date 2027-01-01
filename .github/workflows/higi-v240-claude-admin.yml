@@ -1757,6 +1757,7 @@ jobs:
           set -euo pipefail
           cd "$HIGI_ROOT"
           python "$GITHUB_WORKSPACE/cloud-patches/retire-sources.py" "$HIGI_ROOT"
+          python "$GITHUB_WORKSPACE/cloud-patches/qa255-regression.py" "$HIGI_ROOT"
           python - <<'PY'
           from pathlib import Path
           p=Path('app/src/test/java/com/example/hebrewcrossword/RegressionSuite.kt')
