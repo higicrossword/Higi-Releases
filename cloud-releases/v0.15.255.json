@@ -1,0 +1,23 @@
+{
+  "channel": "normal",
+  "version": "0.15.255",
+  "versionCode": 405,
+  "packageName": "com.example.hebrewcrossword",
+  "distributionOnly": true,
+  "sourceBuildCommit": "5d8e77e55e31ad9c2f249f5d7535569dd6fbc179",
+  "sourceBuildRun": 53120679540,
+  "artifactId": 18393178970,
+  "artifactSha256": "3e146b2f19c1494dcb62fc726703af4ee0582d5e9ca34282daa8bf8e99c926a4",
+  "apkSha256": "5ff25149870773440bebcaffc9d55b26247057720ff0f7ca0297754156fd9e4b",
+  "signerSha256": "3d3045b10214de7fdc3f08c254a3475d95fa2294cd8fcfa5afcb768f46735599",
+  "previousNormal": "v0.15.240",
+  "unitTests": 341,
+  "skipped": 0,
+  "geometryRegression": {
+    "issues": 120,
+    "families": 12,
+    "regions": 2751,
+    "segments": 4371
+  },
+  "notes": "Preserve ambiguous clue overlaps rather than hide crops, preserve manual geometry, fall back to nonempty saved rows; retire seven import sources while retaining historical identifiers. Required-update target: build 405. Automated tests passed; no real-device visual validation."
+}
