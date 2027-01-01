@@ -263,6 +263,75 @@ def ocr(src, issue, g, tessdata, width=950, *, guest_extended=False):
     return out
 
 
+def quiet_band(src, rect, vertical=False):
+    """Find a substantial blank gutter; do not guess through printed content."""
+    band = src.crop(rect)
+    if vertical:
+        band = band.transpose(Image.Transpose.TRANSPOSE)
+    offset = rect[0] if vertical else rect[1]
+    clear = (
+        sum(band.crop((0, y, band.width, y + 1)).histogram()[:180])
+        <= band.width * 0.01
+        for y in range(band.height)
+    )
+    gaps = list(runs(clear))
+    if not gaps:
+        return None
+    a, b = max(gaps, key=lambda gap: gap[1] - gap[0])
+    if b - a < max(4, round(band.height * 0.08)):
+        return None
+    return offset + (a + b) // 2
+
+
+def haaretz_yoram_zones(src, g):
+    # The printed left continuation starts under the previous solution grid;
+    # its right edge can extend beyond the nominal half-column boundary.
+    l = g["bounds"][0]
+    w, h = src.size
+    if l < 160 or not l < w:
+        return None
+    top = round(0.06 * h)
+    split = quiet_band(src, (round(l * 0.45), top, round(l * 0.58), h), True)
+    if split is None:
+        return None
+    lower = quiet_band(src, (0, round(0.62 * h), split, round(0.72 * h)))
+    if lower is None:
+        return None
+    return [(split, top, l - 6, h), (0, lower, split, h)]
+
+
+def haaretz_combined_heading(expected, lines):
+    # A first clue may be introduced by "5+1 אנכי" instead of "1.".
+    # Use the first grid key only when both numbers are expected in this
+    # direction and the explicit direction heading precedes the pair.
+    # The original pixels and subsequent OCR text remain untouched.
+    if not expected or not lines or len(lines[0]) < 3:
+        return lines
+    first = lines[0]
+    heading, marker, direction = [word for word, _ in first[:3]]
+    marker = re.sub(r"[\u200e\u200f]", "", marker).strip()
+    pair = re.fullmatch(r"(\d{1,2})\+(\d{1,2})[.]?", marker)
+    if not (
+        heading.rstrip(":") in ("אנכי", "מאונך")
+        and direction.rstrip(".:") in ("אנכי", "מאונך")
+        and pair
+    ):
+        return lines
+    numbers = {expected[0][0] + n for n in pair.groups()}
+    if len(numbers) != 2 or expected[0] not in numbers or not numbers <= set(expected):
+        return lines
+    return [[first[0], (expected[0][1:] + ".", first[1][1]), *first[2:]], *lines[1:]]
+
+
+def haaretz_yoram_recovery(src, g, tessdata, width, expected):
+    rects = haaretz_yoram_zones(src, g)
+    if not rects:
+        return {}
+    lines = [line for rect in rects for line in read_lines(src, rect, tessdata, width)]
+    _, vertical = split_lines(lines)
+    return candidates(expected, haaretz_combined_heading(expected, vertical))
+
+
 def align(expected, words):
     # The Hebrew OCR model often drops the leading digit in aligned lists.
     # Match only unique optima in reading order. A missing boundary invalidates both neighbours.
@@ -505,6 +574,28 @@ def analyze(
             proposed = plan(engine, page, issue, g, trial, manual, src)
             if final.keys() < proposed.keys():
                 boxes, final = trial, proposed
+    # Recover a cut-off continuation and a combined first vertical clue
+    # only in this layout. Require complete, exclusive vertical geometry
+    # and preserve every existing horizontal crop and manual lock.
+    if (
+        issue.startswith("HAARETZ_YORAM:")
+        and route != "pressreader"
+        and any(k not in final for k in expected["V"])
+    ):
+        for width in (950, 1250, 1050):
+            recovered = haaretz_yoram_recovery(src, g, tessdata, width, expected["V"])
+            if set(recovered) != set(expected["V"]):
+                continue
+            trial = {k: v for k, v in boxes.items() if k.startswith("H")} | recovered
+            proposed = plan(engine, page, issue, g, trial, manual, src)
+            if (
+                final.keys() < proposed.keys()
+                and set(expected["V"]) <= proposed.keys()
+                and all(proposed.get(k) == v for k, v in final.items() if k.startswith("H"))
+                and all(proposed.get(k) == v for k, v in manual.items())
+            ):
+                final = proposed
+                break
     for k, segs in final.items():
         for j, box in enumerate(segs):
             src.crop(box).save(dest / f"{k}-{j}.png")
