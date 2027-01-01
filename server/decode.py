@@ -246,6 +246,30 @@ def unpack(model, body):
     return body
 
 
+# The app's known annotation vocabulary, including the printed square-bracket
+# form used by guest puzzles. Only a recognized trailing marker can follow an
+# enumeration; arbitrary trailing prose must not satisfy the length gate.
+ANNOTATION = r'(?:מ|כ["״]מ|ח|כ["״]ח|ש|ש["״]כ|ל|ס|ש["״]פ|מש|דו["״]ש|מוש)'
+ANNOTATION_SUFFIX = rf'(?:\s*(?:\[\s*{ANNOTATION}\s*\]|\(\s*{ANNOTATION}\s*\)))*\s*[.;]?\s*$'
+
+
+def enumeration(text, separators=","):
+    return re.search(
+        rf'\(\s*\d{{1,2}}(?:\s*[{re.escape(separators)}]\s*\d{{1,2}})*\s*\)(?={ANNOTATION_SUFFIX})',
+        text,
+    )
+
+
+def validation_text(value):
+    # Normalize only an entire, explicitly parenthesized reference; preserve
+    # the actual OCR/provider text in the payload and keep JVM link checks.
+    match = re.fullmatch(
+        r"""\(\s*((?:ראה|ראו|ר\s*['׳״])\s*[:–—-]?\s*["'׳״“”]?\s*\d{1,3}\s*(?:מאוזן|מאונך|אופקי|אנכי|לרוחב|לאורך)\s*["'׳״“”]?[.!?]?)\s*\)""",
+        value.strip(),
+    )
+    return match[1] if match else value
+
+
 def parse_response(model, expected, body, series="", lines=(), source_order=False):
     return parse_root(model, expected, unpack(model, body), series, lines, source_order)
 
@@ -279,17 +303,16 @@ def parse_root(model, expected, body, series, lines, source_order, partial=False
                     raise ValueError("text")
                 value = re.sub(r"^\s*" + str(n) + r"[.)]\s*", "", value).strip()
                 if gem:
-                    value = re.sub(
-                        r"\([0-9,.; ]+\)\s*$",
-                        lambda m: re.sub("[.;]", ",", m[0]),
-                        value,
-                    )
+                    printed_inline = enumeration(value, ",.;")
+                    if printed_inline:
+                        a, b = printed_inline.span()
+                        value = value[:a] + re.sub("[.;]", ",", printed_inline[0]) + value[b:]
                     verified = spatial(row)
                     if verified:
                         if row.get("length") and parts(row["length"]) != verified:
                             raise ValueError("length conflict")
                         row = dict(row, length=",".join(map(str, verified)))
-                inline = re.search(r"\([0-9, ]+\)\s*$", value)
+                inline = enumeration(value)
                 numeric = parts(inline.group()) if inline else None
                 if row.get("length"):
                     printed = parts(row["length"])
@@ -317,11 +340,9 @@ def parse_root(model, expected, body, series, lines, source_order, partial=False
                     # Serialize once for the board, which reverses printed parts by default.
                     split = wrapped(row["length"], lines, n, value, following)
                     if split == source_order:
-                        value = re.sub(
-                            r"\([0-9, ]+\)\s*$",
-                            "(" + ",".join(map(str, numeric[::-1])) + ")",
-                            value,
-                        )
+                        match = enumeration(value)
+                        a, b = match.span()
+                        value = value[:a] + "(" + ",".join(map(str, numeric[::-1])) + ")" + value[b:]
                 out[k] = value
             except (ValueError, KeyError, TypeError):
                 if not partial:
@@ -368,7 +389,7 @@ def logical_check(engine, rows, text):
         "/".join(rows)
         + " "
         + " ".join(
-            k + ":" + base64.b64encode(v.encode()).decode() for k, v in text.items()
+            k + ":" + base64.b64encode(validation_text(v).encode()).decode() for k, v in text.items()
         )
     )
     (output,) = java(engine, "LogicalCheck", data)
@@ -405,7 +426,7 @@ def warnings(text, lengths):
         if re.search(r"(?:ראה|ראו|ר[׳']|עם)\s*\d+", s):
             flags[k] = "linked_review"
             continue
-        ending = re.search(r"\(\s*\d{1,2}(?:\s*,\s*\d{1,2})*\s*\)\s*[.;]?\s*$", s)
+        ending = enumeration(s)
         if not ending:
             flags[k] = "missing_length"
         elif sum(map(int, re.findall(r"\d+", ending.group()))) != lengths[k]:
@@ -424,6 +445,7 @@ def chain(
     engine=None,
     rows=None,
     selection=None,
+    diagnostics=None,
 ):
     if selection is not None:
         selection.clear()
@@ -433,8 +455,11 @@ def chain(
         return {}, [["sources", "rejected"]]
     attempts = []
     for model in MODELS:
+        stage = "transport"
+        flags = {}
         try:
             reply = transport(model, request(model, expected, group, series, engine))
+            stage = "response_schema"
             body = unpack(model, reply)
             index = images.selected(body, model.startswith("gemini"), len(group))
             evidence = (
@@ -443,10 +468,12 @@ def chain(
                 else ()
             )
             primary = model == MODELS[1]
+            stage = "clue_parse"
             values = parse_root(
                 model, expected, body, series, evidence, source_order, partial=primary
             )
             if primary:
+                stage = "partial_validation"
                 flags, _ = (
                     assess(values, rows, engine)
                     if engine and rows
@@ -471,16 +498,19 @@ def chain(
                         group[index], expected, values, series, engine
                     )
                     attempts.append([model, "repair"])
+                    stage = "repair_transport"
                     extra = transport(model, gemini_request(model, content))
+                    stage = "repair_parse"
                     added = parse_response(model, missing, extra, series)
                     if added.keys() & values.keys():
                         raise ValueError("overwrite")
                     values = {**values, **added}
+            stage = "final_validation"
             if engine and rows:
                 flags, _ = assess(values, rows, engine)
                 if flags:
                     raise ValueError("grid or linked length")
-            elif warnings(values, lengths):
+            elif (flags := warnings(values, lengths)):
                 raise ValueError("grid_length")
         except (
             ValueError,
@@ -491,7 +521,10 @@ def chain(
             AttributeError,
             subprocess.SubprocessError,
             Image.DecompressionBombError,
-        ):
+        ) as exc:
+            if diagnostics is not None:
+                diagnostics.append({"model": model, "stage": stage,
+                                    "error": type(exc).__name__, "flags": dict(flags)})
             attempts.append([model, "rejected"])
             continue
         if selection is not None:
@@ -558,6 +591,7 @@ def process(folder, tessdata, replay, official, engine=None, *, transport=None):
     attempts = []
     text = {}
     selection = {}
+    diagnostics = []
     if replay and r["issue"] not in official:
         directory = replay / folder.name
         calls = set()
@@ -598,6 +632,7 @@ def process(folder, tessdata, replay, official, engine=None, *, transport=None):
                 lines,
                 engine=engine,
                 selection=selection,
+                diagnostics=diagnostics,
                 rows=r["grid"]["rows"],
             )
             if selection:
@@ -656,6 +691,7 @@ def process(folder, tessdata, replay, official, engine=None, *, transport=None):
         "warnings": flags,
         "source": source,
         "attempts": attempts,
+        **({"rejections": diagnostics} if diagnostics else {}),
         "missing": missing,
         "partial": text if missing else {},
         "issue": r["issue"],
